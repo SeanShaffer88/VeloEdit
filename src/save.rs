@@ -219,17 +219,15 @@ pub fn path_is_read_only(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if metadata.permissions().readonly() {
-        return true;
-    }
+    let read_only = metadata.permissions().readonly();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        attr_is_read_only(metadata.file_attributes())
+        read_only || attr_is_read_only(metadata.file_attributes())
     }
     #[cfg(not(windows))]
     {
-        false
+        read_only
     }
 }
 
