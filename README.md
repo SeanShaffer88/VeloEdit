@@ -281,6 +281,19 @@ untitled one) that is offered back after an unexpected close.
 
 The headless tools run without opening a window:
 
+Inspect a file without opening the editor, or replace literal text in a new copy:
+
+```powershell
+.\VeloEdit.exe notes.txt --inspect
+.\VeloEdit.exe notes.txt --replace-copy TODO --with DONE --out revised.txt --json
+```
+
+Replacement copies support UTF-8 and ANSI. The input is not changed, and the
+destination must be a new path on a drive that supports hard links (such as
+NTFS). The command refuses more than 10,000 replacements or 8 MiB of added text.
+
+On Windows, command-line search reads from the file directly instead of loading the entire file into memory. Use `--version --json` to check the version. `--dry-run` only previews cleanup; it refuses all other operations without making changes.
+
 1. Compare two files and save a JSON report:
 
    ```bash

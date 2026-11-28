@@ -596,6 +596,44 @@ pub fn replace_all_in_range(
     apply_replace_matches(table, history, &matches, needle.len() as u64, replacement)
 }
 
+/// Replace non-overlapping matches only if the whole edit fits both limits.
+pub fn replace_all_bounded(
+    table: &mut PieceTable,
+    history: &mut UndoStack,
+    needle: &[u8],
+    replacement: &[u8],
+    max_matches: usize,
+    max_inserted: usize,
+) -> Option<ReplaceReport> {
+    if needle.is_empty() {
+        return Some(ReplaceReport {
+            count: 0,
+            action: None,
+        });
+    }
+    let options = SearchOptions::default();
+    let matches = collect_matches(
+        table,
+        needle,
+        &options,
+        0,
+        table.len(),
+        true,
+        max_matches.saturating_add(1),
+    );
+    if matches.len() > max_matches || matches.len().saturating_mul(replacement.len()) > max_inserted
+    {
+        return None;
+    }
+    Some(apply_replace_matches(
+        table,
+        history,
+        &matches,
+        needle.len() as u64,
+        replacement,
+    ))
+}
+
 /// Apply a precomputed non-overlapping match list as one replace-all
 /// history entry (shared by [`replace_all`] and
 /// [`replace_all_in_range`]).

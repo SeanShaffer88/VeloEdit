@@ -1074,6 +1074,24 @@ pub fn save_atomic(
     })
 }
 
+/// Save a new file through staging, refusing an existing destination even if
+/// it appeared during the write. Hard links require a supporting filesystem.
+pub fn save_atomic_new(table: &PieceTable, target: &Path) -> Result<u64, SaveError> {
+    check_free_space(target, table.len())?;
+    let mut staging = StagingFile::reserve(target)?;
+    let Some(file) = staging.file.as_mut() else {
+        return Err(SaveError::new(
+            SaveStep::Staging,
+            io::Error::other("staging file not open"),
+        ));
+    };
+    let written = write_staging(table, file, &SaveOptions::default())?;
+    drop(staging.file.take());
+    std::fs::hard_link(&staging.path, target).map_err(|e| SaveError::new(SaveStep::Swap, e))?;
+    // The staging guard removes the temporary name without touching the published file.
+    Ok(written)
+}
+
 impl PieceTable {
     /// Save this table's document over `target` and adopt the saved file
     /// as the table's new original backing (the full SPEC.md section 5.1
