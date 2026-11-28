@@ -22,7 +22,7 @@ on:
       tag:
         description: "Existing tag to build the release from"
         required: true
-        default: "v1.1.3"
+        default: "v1.1.4"
 
 permissions:
   contents: write

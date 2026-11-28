@@ -3,16 +3,19 @@
 All notable changes to VeloEdit are recorded here. Versions follow the
 release asset naming in the specification.
 
-## [1.1.3] — Unreleased
+## [1.1.4] - 2026-11-28
 
 ### Added
 
 - Inspect a file's size and text encoding without opening the editor.
 - Replace text in a new copy without changing the original or overwriting another file.
 
-### Fixed
+- Command-line search reads directly from the file on Windows.
 
-- Command-line search no longer loads the entire file into memory on Windows.
+
+## [1.1.3] — Unreleased
+
+### Fixed
 
 - Build the MSI explicitly for x64 and mark its executable component as
   64-bit, preserving the published neutral component identities.
