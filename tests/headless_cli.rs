@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[test]
 fn headless_search_and_version_have_capturable_json_and_dry_run_never_edits() {
-    let exe = env!("CARGO_BIN_EXE_veloedit");
+    let exe = env!("CARGO_BIN_EXE_VeloEdit");
     let path = std::env::temp_dir().join(format!("veloedit-cli-{}.txt", std::process::id()));
     std::fs::write(&path, b"hello there hello").unwrap();
     let call = |args: &[&str]| Command::new(exe).args(args).output().unwrap();
@@ -35,7 +35,7 @@ fn headless_search_and_version_have_capturable_json_and_dry_run_never_edits() {
 
 #[test]
 fn inspect_and_replace_copy_share_the_engine_without_overwriting_files() {
-    let exec = env!("CARGO_BIN_EXE_veloedit");
+    let exec = env!("CARGO_BIN_EXE_VeloEdit");
     let root = std::env::temp_dir().join(format!("veloedit-cli-copy-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let source = root.join("source.txt");
