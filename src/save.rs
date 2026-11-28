@@ -219,17 +219,15 @@ pub fn path_is_read_only(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if metadata.permissions().readonly() {
-        return true;
-    }
+    let read_only = metadata.permissions().readonly();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        attr_is_read_only(metadata.file_attributes())
+        read_only || attr_is_read_only(metadata.file_attributes())
     }
     #[cfg(not(windows))]
     {
-        false
+        read_only
     }
 }
 
@@ -1072,6 +1070,24 @@ pub fn save_atomic(
         staging_removed: !staging.path.exists(),
         fast_clone_used: false,
     })
+}
+
+/// Save a new file through staging, refusing an existing destination even if
+/// it appeared during the write. Hard links require a supporting filesystem.
+pub fn save_atomic_new(table: &PieceTable, target: &Path) -> Result<u64, SaveError> {
+    check_free_space(target, table.len())?;
+    let mut staging = StagingFile::reserve(target)?;
+    let Some(file) = staging.file.as_mut() else {
+        return Err(SaveError::new(
+            SaveStep::Staging,
+            io::Error::other("staging file not open"),
+        ));
+    };
+    let written = write_staging(table, file, &SaveOptions::default())?;
+    drop(staging.file.take());
+    std::fs::hard_link(&staging.path, target).map_err(|e| SaveError::new(SaveStep::Swap, e))?;
+    // The staging guard removes the temporary name without touching the published file.
+    Ok(written)
 }
 
 impl PieceTable {

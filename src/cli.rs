@@ -47,7 +47,13 @@ HEADLESS OPERATIONS:
                           {\"count\":N,\"spans\":[[START,END],...]}.
                           UTF-8 and ANSI files only (the pattern runs
                           over the file's bytes as-is).
-    --encoding <NAME>     Encoding used to read FILE for --find:
+    --inspect             List FILE size and detected text encoding as JSON.
+                          Reads at most 64 KiB of text and never edits the file.
+    --replace-copy <TEXT> Replace exact text matches in FILE and save a NEW file.
+    --with <TEXT>         Replacement (empty is allowed); requires --out.
+    --out <DEST>          Existing destinations are refused. UTF-8/ANSI only;
+                          limited to 10,000 matches and 8 MiB of added text.
+    --encoding <NAME>     Encoding used for --find and --replace-copy:
                           utf8 | utf16le | utf16be | ansi
                           (default: detect from the file's first 64 KB,
                           including any byte-order mark)
@@ -118,7 +124,7 @@ CLEANUP:
     --clean               Remove the portable data folder next to the program,
                           and the Explorer menu item when one was added
     --uninstall           Same as --clean in portable builds
-    --dry-run             Show what an operation would do without doing it
+    --dry-run             Preview --clean or --uninstall without making changes
 
 GLOBAL FLAGS:
     --json                Print results as JSON
@@ -164,6 +170,9 @@ pub struct CliOptions {
     pub diff: Option<(PathBuf, PathBuf)>,
     pub output: Option<PathBuf>,
     pub find: Option<String>,
+    pub inspect: bool,
+    pub replace_copy: Option<String>,
+    pub replacement: Option<String>,
     /// `--regex`: the `--find` text is a regular expression
     /// (roadmap item 9, slice R5d). The report then carries match
     /// spans instead of plain offsets.
@@ -417,6 +426,13 @@ pub fn parse_args(args: &[String]) -> Result<CliOptions, CliError> {
                 let value = take_value(args, &mut i, inline_value, "--output")?;
                 opts.output = Some(PathBuf::from(value));
             }
+            "--inspect" => opts.inspect = true,
+            "--replace-copy" => {
+                opts.replace_copy = Some(take_value(args, &mut i, inline_value, "--replace-copy")?);
+            }
+            "--with" => {
+                opts.replacement = Some(take_value(args, &mut i, inline_value, "--with")?);
+            }
             "--find" => {
                 let value = take_value(args, &mut i, inline_value, "--find")?;
                 opts.find = Some(value);
@@ -571,8 +587,54 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     if opts.version {
-        println!("VeloEdit {}", env!("CARGO_PKG_VERSION"));
+        let version = env!("CARGO_PKG_VERSION");
+        if opts.json {
+            println!("{{\"name\":\"VeloEdit\",\"version\":\"{version}\"}}");
+        } else {
+            println!("VeloEdit {version}");
+        }
         return 0;
+    }
+
+    if opts.dry_run && !(opts.clean || opts.uninstall) {
+        eprintln!("VeloEdit: --dry-run is supported only for --clean and --uninstall; nothing was changed.");
+        return 2;
+    }
+
+    if opts.inspect || opts.replace_copy.is_some() {
+        // Never interpret an inspection/replacement request as an unrelated write or cleanup.
+        if (opts.inspect && opts.replace_copy.is_some())
+            || opts.clean
+            || opts.uninstall
+            || opts.install_shell
+            || opts.uninstall_shell
+            || opts.extract
+            || opts.split.is_some()
+            || opts.slice_spec.is_some()
+            || opts.export_patch.is_some()
+            || opts.apply_patch.is_some()
+            || opts.insert_zeroes.is_some()
+            || opts.compare.is_some()
+            || opts.diff.is_some()
+            || opts.find.is_some()
+            || opts.save_copy.is_some()
+            || opts.output.is_some()
+            || opts.regex
+            || (opts.inspect
+                && (opts.replacement.is_some() || opts.out.is_some() || opts.encoding.is_some()))
+        {
+            eprintln!("VeloEdit: use --inspect or --replace-copy as its own operation.");
+            return 2;
+        }
+        return if opts.inspect {
+            run_inspect(&opts)
+        } else {
+            run_replace_copy(&opts)
+        };
+    }
+    if opts.replacement.is_some() {
+        eprintln!("VeloEdit: --with requires --replace-copy.");
+        return 2;
     }
 
     if opts.clean || opts.uninstall {
@@ -623,6 +685,11 @@ pub fn run(args: &[String]) -> i32 {
         return run_save_copy(&opts);
     }
 
+    if opts.headless {
+        eprintln!("VeloEdit: --headless requires an operation; run --help for options.");
+        return 2;
+    }
+
     // Anything else — a file to open, or no arguments at all — is a request
     // to launch the GUI. On Windows the Win32 + Direct2D shell
     // (crate::gui_win) takes it from here and runs the message loop. Other
@@ -651,37 +718,140 @@ pub fn run(args: &[String]) -> i32 {
 /// when at least one match was found, 1 when nothing matched, 2 on
 /// any usage or I/O error.
 ///
-/// This headless tool path reads the file with `std::fs::read` and builds
-/// an in-memory piece table over the bytes. That is deliberately *not*
-/// how the editor opens files: the GUI path memory-maps the file and
-/// never loads it (SPEC.md section 2.1). For a command-line search tool
-/// the simple read is the honest trade; the search itself streams over
-/// the piece table without copying the document again.
+/// On Windows the input is mapped read-only, just like in the editor.
+fn run_inspect(opts: &CliOptions) -> i32 {
+    use std::io::Read;
+    let Some(path) = &opts.file else {
+        eprintln!("VeloEdit: --inspect needs a file.");
+        return 2;
+    };
+    let result = (|| -> std::io::Result<_> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        let file = std::fs::File::open(path)?;
+        let mut sample = Vec::new();
+        file.take(64 * 1024).read_to_end(&mut sample)?;
+        Ok((meta.len(), encoding::detect(&sample)))
+    })();
+    match result {
+        Ok((size, detected)) => {
+            if !opts.silent {
+                println!(
+                    "{{\"size_bytes\":{size},\"encoding\":\"{}\",\"bom_bytes\":{},\"confident\":{}}}",
+                    detected.encoding.name(), detected.bom_len, detected.confident
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("VeloEdit: could not inspect {}: {e}", path.display());
+            2
+        }
+    }
+}
+
+fn run_replace_copy(opts: &CliOptions) -> i32 {
+    let (Some(path), Some(needle), Some(replacement), Some(dest)) =
+        (&opts.file, &opts.replace_copy, &opts.replacement, &opts.out)
+    else {
+        eprintln!("VeloEdit: use FILE --replace-copy TEXT --with TEXT --out NEWFILE.");
+        return 2;
+    };
+    if needle.is_empty() {
+        eprintln!("VeloEdit: search text must not be empty.");
+        return 2;
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        eprintln!("VeloEdit: destination already exists: {}", dest.display());
+        return 2;
+    }
+    let result = replace_copy(path, needle, replacement, dest, opts.encoding);
+    match result {
+        Ok((count, bytes)) => {
+            if !opts.silent {
+                if opts.json {
+                    println!("{{\"replacements\":{count},\"bytes_written\":{bytes}}}");
+                } else {
+                    println!(
+                        "Saved a new copy with {count} replacement(s) to {}.",
+                        dest.display()
+                    );
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("VeloEdit: {e}");
+            2
+        }
+    }
+}
+
+fn replace_copy(
+    path: &Path,
+    needle: &str,
+    replacement: &str,
+    dest: &Path,
+    encoding: Option<TextEncoding>,
+) -> Result<(usize, u64), String> {
+    const MAX_MATCHES: usize = 10_000;
+    const MAX_INSERTED: usize = 8 * 1024 * 1024;
+    let mut table = load_table_for_copy(path)?;
+    let enc =
+        encoding.unwrap_or_else(|| crate::encoding::detect(&table.read(0, 64 * 1024)).encoding);
+    if !matches!(enc, TextEncoding::Utf8 | TextEncoding::Ansi) {
+        return Err("Replacement copies support UTF-8 and ANSI only.".into());
+    }
+    let needle = crate::encoding::encode_needle(needle, enc).map_err(|e| e.to_string())?;
+    let replacement =
+        crate::encoding::encode_needle(replacement, enc).map_err(|e| e.to_string())?;
+    let report = search::replace_all_bounded(
+        &mut table,
+        &mut crate::undo::UndoStack::new(),
+        &needle,
+        &replacement,
+        MAX_MATCHES,
+        MAX_INSERTED,
+    )
+    .ok_or("Replacement would exceed 10,000 matches or 8 MiB of added text.")?;
+    let bytes = crate::save::save_atomic_new(&table, dest).map_err(|e| e.to_string())?;
+    Ok((report.count, bytes))
+}
+
 fn run_find(opts: &CliOptions) -> i32 {
     let needle_text = opts.find.as_deref().unwrap_or_default();
     let Some(path) = &opts.file else {
         eprintln!("VeloEdit: --find needs a file to search: VeloEdit.exe <FILE> --find <TEXT>");
         return 2;
     };
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    #[cfg(windows)]
+    let table = match crate::mmap_win::MmapFile::open(path) {
+        Ok(mapped) => PieceTable::from_mapped(std::sync::Arc::new(mapped)),
+        Err(e) => {
+            eprintln!("VeloEdit: could not map {}: {e}", path.display());
+            return 2;
+        }
+    };
+    #[cfg(not(windows))]
+    let table = match std::fs::read(path) {
+        Ok(bytes) => PieceTable::from_original(bytes),
         Err(e) => {
             eprintln!("VeloEdit: could not read {}: {e}", path.display());
             return 2;
         }
     };
-    // Encoding: forced by --encoding, otherwise detected from the first
-    // 64 KB (detection skips nothing — reported offsets are absolute byte
-    // offsets in the file, including for UTF-16 files).
-    let sample_len = bytes.len().min(64 * 1024);
-    let enc = match opts.encoding {
-        Some(enc) => enc,
-        None => encoding::detect(&bytes[..sample_len]).encoding,
-    };
+    // Detect from at most the first 64 KiB. Offsets include any BOM.
+    let enc = opts
+        .encoding
+        .unwrap_or_else(|| encoding::detect(&table.read(0, 64 * 1024)).encoding);
     if opts.verbose && !opts.silent {
         eprintln!("VeloEdit: searching {} as {}", path.display(), enc.name());
     }
-    let table = PieceTable::from_original(bytes);
     if opts.regex {
         return run_find_regex(opts, &table, enc, needle_text);
     }
