@@ -2,14 +2,61 @@
 
 Open and edit large text and binary files on Windows without loading the whole file at once.
 
+**On this page:** [Start here](#start-here) · [Screenshots](#app-preview) · [Guide](#help-and-reference)
+
+## Start here
+
 Choose the portable ZIP or a Windows installer. Opening speed depends on the file, drive, and system.
 
 [Downloads](https://github.com/SeanShaffer88/VeloEdit/releases)
 
+## Requirements
+
+- Windows 11, 64-bit (the released program).
+- The core library and command-line tools also compile and pass their
+  tests on Linux, which is how they are developed; the editor window
+  itself is a Windows program.
+- To build from source: Rust 1.80 or newer.
+
+## Install
+
+Releases are built by the release workflow
+(`.github/workflows/release.yml`) on a Windows runner when a version
+tag is published, and each release ships exactly these assets:
+
+- `VeloEdit-v<version>-x64-Setup.exe` — the installer (NSIS script:
+  `installer/VeloEdit.nsi`). Per-user install to
+  `%LOCALAPPDATA%\Programs\VeloEdit` — no administrator prompt — with a
+  Start Menu shortcut and an Add/Remove Programs entry; the uninstaller
+  can also remove the `data/` folder if you tick that option.
+- `VeloEdit-v<version>-x64-Setup.msi` — the enterprise installer (WiX v4
+  script: `installer/Package.wxs`). Per-user package with major-upgrade
+  support for managed deployments.
+- `VeloEdit-v<version>-x64-Portable.zip` — unzip anywhere and run
+  `VeloEdit.exe`; all settings live in the `data/` folder inside the same
+  folder as the program (the zip includes a `data/README-data.txt`
+  explaining it).
+- `SHA256SUMS.txt` — SHA-256 checksums for verifying the downloads.
+
+The four assets are published with each release on the Releases
+page; the 1.0.0, 1.1.0, and 1.1.1 assets were downloaded after publishing
+and their SHA-256 hashes verified against `SHA256SUMS.txt`.
+
+## App preview
+
 ![VeloEdit in text mode](docs/screenshots/editor-text-mode.png)
 
 <details>
-<summary>Full guide and reference</summary>
+<summary>More screenshots</summary>
+
+![VeloEdit: editor hex mode](docs/screenshots/editor-hex-mode.png)
+
+</details>
+
+## Help and reference
+
+<details>
+<summary>Usage and troubleshooting</summary>
 
 Zero-dependency, portable binary and large-file editor written in Rust.
 
@@ -179,38 +226,6 @@ New in 1.1.1 (fixes):
 - In the split view, the Text and Hex commands now leave the
   split for that single view (focus still moves with F6 or by
   clicking a pane).
-
-## Requirements
-
-- Windows 11, 64-bit (the released program).
-- The core library and command-line tools also compile and pass their
-  tests on Linux, which is how they are developed; the editor window
-  itself is a Windows program.
-- To build from source: Rust 1.80 or newer.
-
-## Install
-
-Releases are built by the release workflow
-(`.github/workflows/release.yml`) on a Windows runner when a version
-tag is published, and each release ships exactly these assets:
-
-- `VeloEdit-v<version>-x64-Setup.exe` — the installer (NSIS script:
-  `installer/VeloEdit.nsi`). Per-user install to
-  `%LOCALAPPDATA%\Programs\VeloEdit` — no administrator prompt — with a
-  Start Menu shortcut and an Add/Remove Programs entry; the uninstaller
-  can also remove the `data/` folder if you tick that option.
-- `VeloEdit-v<version>-x64-Setup.msi` — the enterprise installer (WiX v4
-  script: `installer/Package.wxs`). Per-user package with major-upgrade
-  support for managed deployments.
-- `VeloEdit-v<version>-x64-Portable.zip` — unzip anywhere and run
-  `VeloEdit.exe`; all settings live in the `data/` folder inside the same
-  folder as the program (the zip includes a `data/README-data.txt`
-  explaining it).
-- `SHA256SUMS.txt` — SHA-256 checksums for verifying the downloads.
-
-The four assets are published with each release on the Releases
-page; the 1.0.0, 1.1.0, and 1.1.1 assets were downloaded after publishing
-and their SHA-256 hashes verified against `SHA256SUMS.txt`.
 
 ## How to use it
 
@@ -414,6 +429,138 @@ never flashes a console; started from a terminal, it borrows that
 terminal for the command-line tools, so the same `VeloEdit.exe`
 serves both.
 
+## Configuration
+
+All configuration and state live in the `data/` folder next to the
+program file — never in `%APPDATA%` or the registry — so the program
+stays fully portable. `data/settings.json` holds the theme, accent
+colour, font size, window position, and recent-files list, plus the
+undo limits — `undo_limit` (steps kept, default 1024, range
+16–65536) and `undo_byte_budget_mb` (megabytes of stored changes,
+default 256, range 1–4096) — and the column ruler, `ruler_column`
+(0 = off, otherwise the character column of the guideline). It is
+written by the program (editing it by hand works too — a damaged file
+falls back to defaults and is kept as `settings.json.bad`). While you
+edit a file-backed document, `data/recovery2.bin` holds the crash
+recovery record (the edit log and the original file's fingerprint);
+for a document with no backing file, `data/recovery.bin` /
+`data/recovery.json` hold a content snapshot instead, and
+`data/bookmarks.json` holds your per-file bookmarks (with their
+colours and notes). Three more optional files live in `data/`:
+`keybindings.json` rebinds keyboard shortcuts (action name → chord;
+an empty string unbinds), `tools.json` declares the external tools
+on the Tools menu, and the `templates/` folder holds the binary
+template files offered by Tools ▸ Apply Template…. Settings also
+carry the hex layout choices, the split-view state, the open-session
+tabs, `map_window_mb` (0 = map the whole file, the default; 512 /
+1024 / 2048 / 4096 read the open-path samples through a moving
+mapped window), and `fast_save_clone` (off by default; an in-place
+save may reuse the file's unchanged extents where the drive supports
+it, silently falling back when it cannot).
+
+## Troubleshooting
+
+- **Exit code 2 when opening a file** — the graphical editor exists only
+  in the Windows build; on another platform the file argument is
+  understood but there is no window code to open it with.
+- **`--diff` reports exit code 2** — one of the two files could not be
+  opened; the error message names the problem (for example a missing
+  file). Check both paths. (Exit code 1 from `--diff` simply means the
+  files differ.)
+- **`--clean` refuses to remove the data folder** — it only ever removes a
+  folder literally named `data` directly next to the program file, and
+  refuses when that path is a file instead of a folder. Nothing is deleted
+  in that case.
+- **`--save-copy` refuses its destination** — the destination must be a
+  different path from the source file. Saving a file over itself is the
+  editor's Save command, not a copy; use a different destination name.
+
+## Security and privacy
+
+- Works 100% offline. There is no network code in the program.
+- Zero telemetry: nothing about your files or usage is collected or sent.
+- Your data stays in the file you are editing and the adjacent `data/`
+  folder. Nothing is written to `%APPDATA%`, `%LOCALAPPDATA%`, or
+  `%PROGRAMDATA%`. The one registry entry the program can write is
+  the Explorer menu item, and only when you explicitly add it with
+  `--install-shell` or File ▸ Explorer Menu Item — per-user, and
+  removed by `--uninstall-shell` or `--clean`.
+
+## Screenshots
+
+Real captures from a run of the editor on Windows 11, showing a
+6,007-line log file (333 KB) open in both modes:
+
+![The editor in text mode: dark window, line-number gutter, Text/Hex toggle](docs/screenshots/editor-text-mode.png)
+
+![The editor in hex mode: offset column, hex bytes, ASCII column](docs/screenshots/editor-hex-mode.png)
+
+Still to capture: fresh captures of the 1.1.1 window with
+its tab bar, the find bar with matches highlighted, the split view, a
+light theme, and the installer. The two captures above predate the
+tab bar added in 1.1.0.
+
+## Known limitations
+
+- The graphical editor has been run on a real Windows 11 machine:
+  startup, painting, text and hex modes, the custom scrollbar,
+  resizing, themes and accent live preview, Ctrl+mouse-wheel zoom,
+  tabs, and opening a 10 GB file instantly with a find counted over
+  the whole file are verified there. The surfaces added in 1.1.0
+  (split view, side-by-side compare, regex find, templates, external
+  tools, multi-caret editing, the disassembly panel) are
+  compile-verified and covered by the automated gate, and are still
+  being exercised on a real machine; the installers have been built
+  and hash-verified for both published releases but not yet run
+  through a full install on a real machine.
+- Crash recovery for a document with no backing file (a new,
+  never-saved document) keeps a content snapshot and so covers
+  documents up to 16 MB. File-backed documents of any size are
+  covered by the delta record described above. One edge: a document
+  restored from a delta record and then edited further without
+  being saved keeps the original recovery record rather than
+  recapturing the new edits as a delta. With tabs, the on-disk
+  recovery record covers the active document; view toggles for word
+  wrap, Follow Tail, and frozen lines are program-wide rather than
+  per-tab.
+- Displayed lines are fetched with a cap (4096 characters), so a
+  longer line is shown truncated with a marker; word wrap folds the
+  fetched prefix. There is no horizontal scrolling.
+- Regular-expression find works on UTF-8 and ANSI documents; on
+  UTF-16 documents the find bar declines with a note instead of
+  guessing. The `map_window_mb` setting moves only the open-path
+  sampling onto a moving mapped window — the document backing still
+  maps the whole file.
+- Screen-reader support is scoped: assistive tools are told the
+  file name, the caret's line and column, and the current line's
+  text. It is not a full text-pattern implementation.
+- Direct2D/DirectWrite are called through hand-declared COM interfaces
+  (windows-sys 0.61 ships no bindings for them and no other crate is
+  allowed); the declarations follow the Windows SDK headers and are
+  compile-verified like the rest of the window.
+- One mapped-file risk, by design: files are opened with sharing modes
+  that let other programs write them. If another program truncates a
+  file while VeloEdit has it mapped, reading the cut-off part can fault
+  instead of returning an error. Saving from VeloEdit itself is atomic
+  and unaffected.
+- Saving a file clears the undo history: a save is a clean starting
+  point.
+- Performance targets (cold start, memory caps, frame time) are
+  specification targets and are unverified until measured on Windows;
+  one is field-verified — a 10 GB file opens instantly on a real
+  machine. Host-side measurements of the core tools (200 MB
+  diff/find/save timings from this development machine) are recorded
+  in `docs/BENCHMARKS.md` — they are proxies, not the Windows numbers.
+
+## License
+
+MIT — see `LICENSE`.
+
+</details>
+
+<details>
+<summary>Build, tests and automation</summary>
+
 ## Command line reference
 
 | Option | What it does |
@@ -448,35 +595,6 @@ Exit codes: 0 success (find: at least one match; diff: files
 identical), 1 find found nothing / diff found differences, 2 usage or
 I/O error — also used when the graphical editor is requested on a
 build without window code (for example a non-Windows build).
-
-## Configuration
-
-All configuration and state live in the `data/` folder next to the
-program file — never in `%APPDATA%` or the registry — so the program
-stays fully portable. `data/settings.json` holds the theme, accent
-colour, font size, window position, and recent-files list, plus the
-undo limits — `undo_limit` (steps kept, default 1024, range
-16–65536) and `undo_byte_budget_mb` (megabytes of stored changes,
-default 256, range 1–4096) — and the column ruler, `ruler_column`
-(0 = off, otherwise the character column of the guideline). It is
-written by the program (editing it by hand works too — a damaged file
-falls back to defaults and is kept as `settings.json.bad`). While you
-edit a file-backed document, `data/recovery2.bin` holds the crash
-recovery record (the edit log and the original file's fingerprint);
-for a document with no backing file, `data/recovery.bin` /
-`data/recovery.json` hold a content snapshot instead, and
-`data/bookmarks.json` holds your per-file bookmarks (with their
-colours and notes). Three more optional files live in `data/`:
-`keybindings.json` rebinds keyboard shortcuts (action name → chord;
-an empty string unbinds), `tools.json` declares the external tools
-on the Tools menu, and the `templates/` folder holds the binary
-template files offered by Tools ▸ Apply Template…. Settings also
-carry the hex layout choices, the split-view state, the open-session
-tabs, `map_window_mb` (0 = map the whole file, the default; 512 /
-1024 / 2048 / 4096 read the open-path samples through a moving
-mapped window), and `fast_save_clone` (off by default; an in-place
-save may reuse the file's unchanged extents where the drive supports
-it, silently falling back when it cannot).
 
 ## Building from source
 
@@ -580,103 +698,5 @@ reference matcher, the hash implementations against published vectors,
 the template language applied to crafted PE/PNG headers, the x86-64
 length decoder, delta patch round trips, and multi-caret edits landing
 as single undo steps.
-
-## Troubleshooting
-
-- **Exit code 2 when opening a file** — the graphical editor exists only
-  in the Windows build; on another platform the file argument is
-  understood but there is no window code to open it with.
-- **`--diff` reports exit code 2** — one of the two files could not be
-  opened; the error message names the problem (for example a missing
-  file). Check both paths. (Exit code 1 from `--diff` simply means the
-  files differ.)
-- **`--clean` refuses to remove the data folder** — it only ever removes a
-  folder literally named `data` directly next to the program file, and
-  refuses when that path is a file instead of a folder. Nothing is deleted
-  in that case.
-- **`--save-copy` refuses its destination** — the destination must be a
-  different path from the source file. Saving a file over itself is the
-  editor's Save command, not a copy; use a different destination name.
-
-## Security and privacy
-
-- Works 100% offline. There is no network code in the program.
-- Zero telemetry: nothing about your files or usage is collected or sent.
-- Your data stays in the file you are editing and the adjacent `data/`
-  folder. Nothing is written to `%APPDATA%`, `%LOCALAPPDATA%`, or
-  `%PROGRAMDATA%`. The one registry entry the program can write is
-  the Explorer menu item, and only when you explicitly add it with
-  `--install-shell` or File ▸ Explorer Menu Item — per-user, and
-  removed by `--uninstall-shell` or `--clean`.
-
-## Screenshots
-
-Real captures from a run of the editor on Windows 11, showing a
-6,007-line log file (333 KB) open in both modes:
-
-![The editor in text mode: dark window, line-number gutter, Text/Hex toggle](docs/screenshots/editor-text-mode.png)
-
-![The editor in hex mode: offset column, hex bytes, ASCII column](docs/screenshots/editor-hex-mode.png)
-
-Still to capture: fresh captures of the 1.1.1 window with
-its tab bar, the find bar with matches highlighted, the split view, a
-light theme, and the installer. The two captures above predate the
-tab bar added in 1.1.0.
-
-## Known limitations
-
-- The graphical editor has been run on a real Windows 11 machine:
-  startup, painting, text and hex modes, the custom scrollbar,
-  resizing, themes and accent live preview, Ctrl+mouse-wheel zoom,
-  tabs, and opening a 10 GB file instantly with a find counted over
-  the whole file are verified there. The surfaces added in 1.1.0
-  (split view, side-by-side compare, regex find, templates, external
-  tools, multi-caret editing, the disassembly panel) are
-  compile-verified and covered by the automated gate, and are still
-  being exercised on a real machine; the installers have been built
-  and hash-verified for both published releases but not yet run
-  through a full install on a real machine.
-- Crash recovery for a document with no backing file (a new,
-  never-saved document) keeps a content snapshot and so covers
-  documents up to 16 MB. File-backed documents of any size are
-  covered by the delta record described above. One edge: a document
-  restored from a delta record and then edited further without
-  being saved keeps the original recovery record rather than
-  recapturing the new edits as a delta. With tabs, the on-disk
-  recovery record covers the active document; view toggles for word
-  wrap, Follow Tail, and frozen lines are program-wide rather than
-  per-tab.
-- Displayed lines are fetched with a cap (4096 characters), so a
-  longer line is shown truncated with a marker; word wrap folds the
-  fetched prefix. There is no horizontal scrolling.
-- Regular-expression find works on UTF-8 and ANSI documents; on
-  UTF-16 documents the find bar declines with a note instead of
-  guessing. The `map_window_mb` setting moves only the open-path
-  sampling onto a moving mapped window — the document backing still
-  maps the whole file.
-- Screen-reader support is scoped: assistive tools are told the
-  file name, the caret's line and column, and the current line's
-  text. It is not a full text-pattern implementation.
-- Direct2D/DirectWrite are called through hand-declared COM interfaces
-  (windows-sys 0.61 ships no bindings for them and no other crate is
-  allowed); the declarations follow the Windows SDK headers and are
-  compile-verified like the rest of the window.
-- One mapped-file risk, by design: files are opened with sharing modes
-  that let other programs write them. If another program truncates a
-  file while VeloEdit has it mapped, reading the cut-off part can fault
-  instead of returning an error. Saving from VeloEdit itself is atomic
-  and unaffected.
-- Saving a file clears the undo history: a save is a clean starting
-  point.
-- Performance targets (cold start, memory caps, frame time) are
-  specification targets and are unverified until measured on Windows;
-  one is field-verified — a 10 GB file opens instantly on a real
-  machine. Host-side measurements of the core tools (200 MB
-  diff/find/save timings from this development machine) are recorded
-  in `docs/BENCHMARKS.md` — they are proxies, not the Windows numbers.
-
-## License
-
-MIT — see `LICENSE`.
 
 </details>
