@@ -1,5 +1,16 @@
 # VeloEdit
 
+Open and edit large text and binary files on Windows without loading the whole file at once.
+
+Choose the portable ZIP or a Windows installer. Opening speed depends on the file, drive, and system.
+
+[Downloads](https://github.com/SeanShaffer88/VeloEdit/releases)
+
+![VeloEdit in text mode](docs/screenshots/editor-text-mode.png)
+
+<details>
+<summary>Full guide and reference</summary>
+
 Zero-dependency, portable binary and large-file editor written in Rust.
 
 ## TL;DR
@@ -667,3 +678,5 @@ tab bar added in 1.1.0.
 ## License
 
 MIT — see `LICENSE`.
+
+</details>
