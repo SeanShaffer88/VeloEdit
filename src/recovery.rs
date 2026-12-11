@@ -30,9 +30,10 @@
 //! ```
 //!
 //! Paths are stored as UTF-8; a path that is not valid UTF-8 is
-//! recorded lossily (the same trade the settings file makes). This
-//! module stands alone for now — the GUI keeps using its snapshot
-//! recovery until the wiring slice adopts this format.
+//! recorded lossily (the same trade the settings file makes). The
+//! per-document store at the end of this module keeps one record
+//! per open document, so every tab has a record, not only the
+//! active one.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -452,6 +453,167 @@ impl RecoveryState {
     }
 }
 
+// ---------------------------------------------------------------------
+// Per-document recovery store
+//
+// One record per open document, under `<data_dir>/recovery/`:
+// `doc-<id>.delta` holds a serialized [`RecoveryState`] for a
+// file-backed document, and `doc-<id>.snap` + `doc-<id>.json` hold
+// a content snapshot and its metadata for a document with no
+// backing file. The document id is the tab's stable identity, so
+// records never overwrite each other when the user switches tabs.
+//
+// The pre-store single records (`<data_dir>/recovery2.bin` and
+// `<data_dir>/recovery.bin` + `recovery.json`) are read as the
+// legacy record with id [`LEGACY_DOC_ID`], so a record written by
+// an older build still restores after an upgrade.
+// ---------------------------------------------------------------------
+
+/// The document id of the legacy single recovery record.
+pub const LEGACY_DOC_ID: u64 = 0;
+
+/// The directory that holds every per-document record.
+pub fn store_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("recovery")
+}
+
+fn delta_path(data_dir: &Path, id: u64) -> PathBuf {
+    if id == LEGACY_DOC_ID {
+        data_dir.join("recovery2.bin")
+    } else {
+        store_dir(data_dir).join(format!("doc-{id}.delta"))
+    }
+}
+
+fn snapshot_paths(data_dir: &Path, id: u64) -> (PathBuf, PathBuf) {
+    if id == LEGACY_DOC_ID {
+        (
+            data_dir.join("recovery.bin"),
+            data_dir.join("recovery.json"),
+        )
+    } else {
+        (
+            store_dir(data_dir).join(format!("doc-{id}.snap")),
+            store_dir(data_dir).join(format!("doc-{id}.json")),
+        )
+    }
+}
+
+/// One stored recovery record, loaded from disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredRecord {
+    /// A delta record for a file-backed document.
+    Delta(RecoveryState),
+    /// A content snapshot for a document with no backing file.
+    Snapshot {
+        /// The snapshot bytes.
+        bytes: Vec<u8>,
+        /// The metadata JSON, in the form the writer wrote.
+        meta: String,
+    },
+}
+
+/// Write `state` as document `id`'s delta record. A snapshot
+/// record for the same document is removed: the delta form
+/// supersedes it, and a stale snapshot must never shadow it.
+pub fn write_delta_record(
+    data_dir: &Path,
+    id: u64,
+    state: &RecoveryState,
+) -> Result<(), RecoveryError> {
+    std::fs::create_dir_all(store_dir(data_dir))?;
+    std::fs::write(delta_path(data_dir, id), state.to_bytes())?;
+    let (bin, json) = snapshot_paths(data_dir, id);
+    let _ = std::fs::remove_file(bin);
+    let _ = std::fs::remove_file(json);
+    Ok(())
+}
+
+/// Write a content snapshot as document `id`'s record. A delta
+/// record for the same document is removed: a stale delta must
+/// never shadow the newer snapshot. This is the rule that keeps
+/// edits made after a delta restore: the new record replaces the
+/// restored record instead of leaving it in place.
+pub fn write_snapshot_record(
+    data_dir: &Path,
+    id: u64,
+    bytes: &[u8],
+    meta: &str,
+) -> Result<(), RecoveryError> {
+    std::fs::create_dir_all(store_dir(data_dir))?;
+    let (bin, json) = snapshot_paths(data_dir, id);
+    std::fs::write(&bin, bytes)?;
+    std::fs::write(&json, meta)?;
+    let _ = std::fs::remove_file(delta_path(data_dir, id));
+    Ok(())
+}
+
+/// Remove document `id`'s record, in both forms. Other documents'
+/// records are not touched.
+pub fn remove_record(data_dir: &Path, id: u64) {
+    let _ = std::fs::remove_file(delta_path(data_dir, id));
+    let (bin, json) = snapshot_paths(data_dir, id);
+    let _ = std::fs::remove_file(bin);
+    let _ = std::fs::remove_file(json);
+}
+
+/// Remove every recovery record, legacy and per-document. This is
+/// the clean-exit path only.
+pub fn clear_all_records(data_dir: &Path) {
+    let _ = std::fs::remove_dir_all(store_dir(data_dir));
+    remove_record(data_dir, LEGACY_DOC_ID);
+}
+
+/// The ids of every document that has a recovery record, in
+/// ascending order. The legacy record appears as [`LEGACY_DOC_ID`]
+/// when a pre-store record file exists.
+pub fn record_ids(data_dir: &Path) -> Vec<u64> {
+    let mut ids: Vec<u64> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(store_dir(data_dir)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(rest) = name.strip_prefix("doc-") else {
+                continue;
+            };
+            let stem = rest.split('.').next().unwrap_or("");
+            if let Ok(id) = stem.parse::<u64>() {
+                if id != LEGACY_DOC_ID && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    if delta_path(data_dir, LEGACY_DOC_ID).exists()
+        || snapshot_paths(data_dir, LEGACY_DOC_ID).0.exists()
+    {
+        ids.push(LEGACY_DOC_ID);
+    }
+    ids.sort_unstable();
+    ids
+}
+
+/// Load document `id`'s record. The delta form wins when both
+/// forms exist. Returns `None` when no readable record exists;
+/// a corrupt delta record is an error, never a silent `None`,
+/// so the caller can drop that one record and keep the rest.
+pub fn load_record(data_dir: &Path, id: u64) -> Result<Option<StoredRecord>, RecoveryError> {
+    let delta = delta_path(data_dir, id);
+    if delta.exists() {
+        let bytes = std::fs::read(&delta)?;
+        return Ok(Some(StoredRecord::Delta(RecoveryState::from_bytes(
+            &bytes,
+        )?)));
+    }
+    let (bin, json) = snapshot_paths(data_dir, id);
+    if bin.exists() {
+        let bytes = std::fs::read(&bin)?;
+        let meta = std::fs::read_to_string(&json).unwrap_or_default();
+        return Ok(Some(StoredRecord::Snapshot { bytes, meta }));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +725,179 @@ mod tests {
         let (_path, state, _expected) = edited_fixture(&dir);
         let bytes = state.to_bytes();
         assert!(RecoveryState::from_bytes(&bytes[..bytes.len() - 3]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Write one file-backed document with one edit and return its
+    /// path, capture fingerprint, and expected edited bytes.
+    fn store_fixture(
+        dir: &Path,
+        name: &str,
+        original: &[u8],
+        insert_at: usize,
+        insert: &[u8],
+    ) -> (PathBuf, FileFingerprint, Vec<u8>, PieceTable) {
+        let path = dir.join(name);
+        std::fs::write(&path, original).unwrap();
+        let fingerprint = fingerprint_file(&path).unwrap();
+        let mut table = PieceTable::from_original(original.to_vec());
+        table.insert(insert_at as u64, insert);
+        let expected = table.read(0, table.len());
+        (path, fingerprint, expected, table)
+    }
+
+    #[test]
+    fn store_keeps_one_record_per_document() {
+        let dir = temp_dir("store-multi");
+        let data = dir.join("data");
+        let (path_a, fp_a, want_a, table_a) =
+            store_fixture(&dir, "a.txt", b"alpha document", 5, b" one");
+        let (path_b, fp_b, want_b, table_b) =
+            store_fixture(&dir, "b.txt", b"bravo document", 5, b" two");
+        write_delta_record(
+            &data,
+            1,
+            &capture(&table_a, &path_a, &fp_a, 0, TextEncoding::Utf8),
+        )
+        .unwrap();
+        write_delta_record(
+            &data,
+            2,
+            &capture(&table_b, &path_b, &fp_b, 0, TextEncoding::Utf8),
+        )
+        .unwrap();
+        write_snapshot_record(&data, 3, b"untitled words", "{\"path\": \"\"}").unwrap();
+        assert_eq!(record_ids(&data), vec![1, 2, 3]);
+        for (id, want) in [(1u64, &want_a), (2, &want_b)] {
+            let Some(StoredRecord::Delta(state)) = load_record(&data, id).unwrap() else {
+                panic!("document {id} has no delta record");
+            };
+            let rebuilt = state.rebuild().unwrap();
+            assert_eq!(rebuilt.read(0, rebuilt.len()), *want);
+        }
+        let Some(StoredRecord::Snapshot { bytes, .. }) = load_record(&data, 3).unwrap() else {
+            panic!("document 3 has no snapshot record");
+        };
+        assert_eq!(bytes, b"untitled words");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn store_remove_one_record_leaves_the_others() {
+        let dir = temp_dir("store-remove");
+        let data = dir.join("data");
+        write_snapshot_record(&data, 1, b"first", "{}").unwrap();
+        write_snapshot_record(&data, 2, b"second", "{}").unwrap();
+        remove_record(&data, 1);
+        assert_eq!(record_ids(&data), vec![2]);
+        assert!(load_record(&data, 1).unwrap().is_none());
+        assert!(load_record(&data, 2).unwrap().is_some());
+        clear_all_records(&data);
+        assert!(record_ids(&data).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recapture_after_restore_keeps_the_new_edits() {
+        let dir = temp_dir("store-recapture");
+        let data = dir.join("data");
+        let (path, fingerprint, _want, table) =
+            store_fixture(&dir, "doc.txt", b"hello world", 5, b" brave");
+        let first = capture(&table, &path, &fingerprint, 0, TextEncoding::Utf8);
+        write_delta_record(&data, 7, &first).unwrap();
+        // Restore, then edit the restored document.
+        let Some(StoredRecord::Delta(restored)) = load_record(&data, 7).unwrap() else {
+            panic!("no record to restore");
+        };
+        let mut rebuilt = restored.rebuild().unwrap();
+        rebuilt.insert(0, b">> ");
+        rebuilt.insert(rebuilt.len(), b" <<");
+        let want = rebuilt.read(0, rebuilt.len());
+        // Capture again against the same original file and
+        // fingerprint, as the shell does after a restore.
+        let second = capture(&rebuilt, &path, &fingerprint, 0, TextEncoding::Utf8);
+        write_delta_record(&data, 7, &second).unwrap();
+        let Some(StoredRecord::Delta(again)) = load_record(&data, 7).unwrap() else {
+            panic!("no recaptured record");
+        };
+        let rebuilt_again = again.rebuild().unwrap();
+        assert_eq!(rebuilt_again.read(0, rebuilt_again.len()), want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_write_replaces_a_delta_record_for_the_same_document() {
+        let dir = temp_dir("store-supersede");
+        let data = dir.join("data");
+        let (path, fingerprint, _want, table) =
+            store_fixture(&dir, "doc.txt", b"hello world", 5, b" brave");
+        write_delta_record(
+            &data,
+            4,
+            &capture(&table, &path, &fingerprint, 0, TextEncoding::Utf8),
+        )
+        .unwrap();
+        write_snapshot_record(&data, 4, b"newer snapshot", "{}").unwrap();
+        let Some(StoredRecord::Snapshot { bytes, .. }) = load_record(&data, 4).unwrap() else {
+            panic!("the snapshot must win after its write");
+        };
+        assert_eq!(bytes, b"newer snapshot");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_single_record_still_loads() {
+        let dir = temp_dir("store-legacy");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let (path, fingerprint, want, table) =
+            store_fixture(&dir, "doc.txt", b"hello world", 5, b" brave");
+        let state = capture(&table, &path, &fingerprint, 0, TextEncoding::Utf8);
+        // The pre-store layout: one delta record in the data root.
+        std::fs::write(data.join("recovery2.bin"), state.to_bytes()).unwrap();
+        assert_eq!(record_ids(&data), vec![LEGACY_DOC_ID]);
+        let Some(StoredRecord::Delta(loaded)) = load_record(&data, LEGACY_DOC_ID).unwrap() else {
+            panic!("the legacy record must load");
+        };
+        let rebuilt = loaded.rebuild().unwrap();
+        assert_eq!(rebuilt.read(0, rebuilt.len()), want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changed_original_drops_only_its_own_record() {
+        let dir = temp_dir("store-changed");
+        let data = dir.join("data");
+        let (path_a, fp_a, _wa, table_a) =
+            store_fixture(&dir, "a.txt", b"alpha document", 5, b" one");
+        let (path_b, fp_b, want_b, table_b) =
+            store_fixture(&dir, "b.txt", b"bravo document", 5, b" two");
+        write_delta_record(
+            &data,
+            1,
+            &capture(&table_a, &path_a, &fp_a, 0, TextEncoding::Utf8),
+        )
+        .unwrap();
+        write_delta_record(
+            &data,
+            2,
+            &capture(&table_b, &path_b, &fp_b, 0, TextEncoding::Utf8),
+        )
+        .unwrap();
+        std::fs::write(&path_a, b"alpha document CHANGED").unwrap();
+        let Some(StoredRecord::Delta(state_a)) = load_record(&data, 1).unwrap() else {
+            panic!("document 1 has no record");
+        };
+        assert!(matches!(
+            state_a.rebuild(),
+            Err(RecoveryError::OriginalChanged(_))
+        ));
+        remove_record(&data, 1);
+        let Some(StoredRecord::Delta(state_b)) = load_record(&data, 2).unwrap() else {
+            panic!("document 2 lost its record");
+        };
+        let rebuilt_b = state_b.rebuild().unwrap();
+        assert_eq!(rebuilt_b.read(0, rebuilt_b.len()), want_b);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

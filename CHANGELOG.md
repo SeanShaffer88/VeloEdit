@@ -3,6 +3,21 @@
 All notable changes to VeloEdit are recorded here. Versions follow the
 release asset naming in the specification.
 
+## [1.1.5] — Unreleased
+
+### Fixed
+
+- Crash recovery now keeps one record for each open document.
+- A crash no longer loses the unsaved edits in a tab that is not active.
+- The program writes the record for a document when the user leaves its tab.
+- The program also updates records for documents in other tabs while it runs.
+- A restored document now keeps its later edits in a new delta record.
+- A second crash no longer loses edits that the user made after a restore.
+- The program still reads the old single recovery record from older versions.
+- A record with a changed original file now blocks no other record.
+- A save or a close now removes only the record for that document.
+- A clean exit still removes all records.
+
 ## [1.1.4] - 2026-11-28
 
 ### Added
