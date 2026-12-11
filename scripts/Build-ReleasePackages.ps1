@@ -106,7 +106,8 @@ $shared = (New-Item -ItemType Directory -Path "$work/tools").FullName
 foreach ($pin in $pins.tools.PSObject.Properties) {
     Get-PinnedFile "https://raw.githubusercontent.com/SeanShaffer88/DevTools/$($pins.commit)/portableapps/tools/$($pin.Name)" "$shared/$($pin.Name)" $pin.Value
 }
-$installer = "$work/installer.paf.exe"
+# Keep the downloaded tool outside the folder scanned for PAF outputs.
+$installer = "$shared/installer.paf.exe"
 Get-PinnedFile $pins.installer.url $installer $pins.installer.sha256
 & $sevenZip x -y "-o$work/builder" $installer | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract the pinned PortableApps.com Installer tool.' }
