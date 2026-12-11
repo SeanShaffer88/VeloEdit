@@ -21,7 +21,7 @@
   !define OUT_DIR "."
 !endif
 
-!define VERSION "1.1.4"
+!define VERSION "1.1.5"
 !define APPNAME "VeloEdit"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VeloEdit"
 
