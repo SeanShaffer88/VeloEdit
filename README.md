@@ -441,10 +441,10 @@ default 256, range 1–4096) — and the column ruler, `ruler_column`
 (0 = off, otherwise the character column of the guideline). It is
 written by the program (editing it by hand works too — a damaged file
 falls back to defaults and is kept as `settings.json.bad`). While you
-edit a file-backed document, `data/recovery2.bin` holds the crash
-recovery record (the edit log and the original file's fingerprint);
-for a document with no backing file, `data/recovery.bin` /
-`data/recovery.json` hold a content snapshot instead, and
+edit a file-backed document, a file in `data/recovery/` holds its
+crash recovery record (the edit log and the original file's
+fingerprint), one record per open document; for a document with no
+backing file, the record holds a content snapshot instead, and
 `data/bookmarks.json` holds your per-file bookmarks (with their
 colours and notes). Three more optional files live in `data/`:
 `keybindings.json` rebinds keyboard shortcuts (action name → chord;
@@ -516,13 +516,11 @@ tab bar added in 1.1.0.
 - Crash recovery for a document with no backing file (a new,
   never-saved document) keeps a content snapshot and so covers
   documents up to 16 MB. File-backed documents of any size are
-  covered by the delta record described above. One edge: a document
-  restored from a delta record and then edited further without
-  being saved keeps the original recovery record rather than
-  recapturing the new edits as a delta. With tabs, the on-disk
-  recovery record covers the active document; view toggles for word
-  wrap, Follow Tail, and frozen lines are program-wide rather than
-  per-tab.
+  covered by the delta record described above. Each open document
+  has its own recovery record, and a document restored from a
+  delta record recaptures its later edits as a delta, so a second
+  crash loses nothing. View toggles for word wrap, Follow Tail,
+  and frozen lines are program-wide rather than per-tab.
 - Displayed lines are fetched with a cap (4096 characters), so a
   longer line is shown truncated with a marker; word wrap folds the
   fetched prefix. There is no horizontal scrolling.

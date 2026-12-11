@@ -235,9 +235,12 @@ const TIMER_TICK: usize = 2;
 
 /// Recovery *content snapshots* are only written for documents with
 /// no backing file, and only up to this size. Documents backed by a
-/// file use the delta recovery (`data/recovery2.bin`, roadmap item
-/// 7) at any size instead — it stores the edit log plus the original
-/// file's fingerprint, never a copy of the contents.
+/// file use the delta recovery (roadmap item 7) at any size
+/// instead — it stores the edit log plus the original file's
+/// fingerprint, never a copy of the contents. Every open document
+/// has its own record in the per-document store
+/// (`crate::recovery`): `data/recovery/doc-<id>.delta` or
+/// `doc-<id>.snap`.
 const RECOVERY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Documents larger than this populate a plain find's match list on
@@ -1564,6 +1567,12 @@ struct DocState {
     fingerprint_slot: Arc<Mutex<Option<(u64, crate::recovery::FileFingerprint)>>>,
     doc_epoch: u64,
     doc_fingerprint: Option<crate::recovery::FileFingerprint>,
+    /// The document's piece table reads its original pieces from
+    /// the file at its path (a mapped open, a save, or a verified
+    /// delta restore), so a delta recovery capture is sound. A
+    /// snapshot-restored document's table holds snapshot bytes
+    /// instead, and it recovers by snapshot until it is saved.
+    recovery_delta_base: bool,
     eol: &'static str,
     rel_offsets: bool,
     rel_base: u64,
@@ -1797,6 +1806,9 @@ struct App {
     fingerprint_slot: Arc<Mutex<Option<(u64, crate::recovery::FileFingerprint)>>>,
     doc_epoch: u64,
     doc_fingerprint: Option<crate::recovery::FileFingerprint>,
+    /// The live document's delta-capture soundness flag; the parked
+    /// form is `DocState::recovery_delta_base`.
+    recovery_delta_base: bool,
     status: HWND,
     status_right: HWND,
     /// Line-ending style detected at open ("LF" or "CRLF").
@@ -2166,6 +2178,10 @@ impl App {
         std::mem::swap(&mut self.fingerprint_slot, &mut other.fingerprint_slot);
         std::mem::swap(&mut self.doc_epoch, &mut other.doc_epoch);
         std::mem::swap(&mut self.doc_fingerprint, &mut other.doc_fingerprint);
+        std::mem::swap(
+            &mut self.recovery_delta_base,
+            &mut other.recovery_delta_base,
+        );
         std::mem::swap(&mut self.eol, &mut other.eol);
         std::mem::swap(&mut self.rel_offsets, &mut other.rel_offsets);
         std::mem::swap(&mut self.rel_base, &mut other.rel_base);
@@ -7217,6 +7233,9 @@ fn after_save_tracking(app: &mut App, adopted_new_path: bool) {
     app.file_stamp = crate::bookmarks::stamp_path(&path).ok();
     app.doc_read_only_file = crate::save::path_is_read_only(&path);
     app.doc_mmap = MmapFile::open(&path).ok().map(Arc::new);
+    // The editor now reads the saved file itself, so delta
+    // recovery captures are sound for this document again.
+    app.recovery_delta_base = true;
     // The saved file is the document's new baseline, exactly like a
     // fresh open: the editor dropped any stale index at the save
     // boundary, so re-align the generations and let the staged
@@ -7809,13 +7828,15 @@ fn open_document(app: &mut App, path: &Path) {
     app.last_edit = None;
     app.hex_nibble = None;
     app.doc_mmap = Some(mmap.clone());
+    app.recovery_delta_base = true;
     spawn_index_thread(app, mmap);
     // The crash-recovery record belongs to the document it was
     // written for; opening during a session restore (roadmap
     // item 39) must not discard the startup document's accepted
-    // recovery.
+    // recovery. Only this document's own record goes: the other
+    // tabs' records are theirs.
     if !app.suppress_recovery_delete {
-        delete_recovery_files();
+        delete_recovery_files_for(app.doc_id);
     }
     begin_document_tracking(app);
     let path_string = path.to_string_lossy().into_owned();
@@ -7899,6 +7920,7 @@ fn fresh_doc_state(app: &mut App) -> DocState {
         fingerprint_slot: Arc::new(Mutex::new(None)),
         doc_epoch: 0,
         doc_fingerprint: None,
+        recovery_delta_base: false,
         eol: "LF",
         rel_offsets: false,
         rel_base: 0,
@@ -8099,6 +8121,13 @@ fn switch_tab(app: &mut App, index: usize) {
     if index >= app.tabs.count() || index == app.tabs.active() {
         return;
     }
+    // The outgoing document's recovery record is written now, not
+    // left to a debounce that only services the active document.
+    // A write that must wait for the fingerprint stays pending in
+    // the parked state, and the tick's parked pass retries it.
+    if app.editor.is_dirty() {
+        let _ = write_recovery(app);
+    }
     park_live(app);
     let mut state = app.parked.remove(index);
     swap_in(app, &mut state);
@@ -8143,11 +8172,15 @@ fn open_path_from_ui(app: &mut App, path: &Path) {
 /// its place in the same tab — the window never has zero
 /// documents.
 fn close_active_tab(app: &mut App) {
+    // The closed document's recovery record goes with it; the
+    // other tabs' records stay.
+    let closing_id = app.doc_id;
     if app.tabs.count() == 1 {
         let mut fresh = fresh_doc_state(app);
         app.swap_state(&mut fresh);
         drop(fresh);
         app.tabs.reset_single();
+        delete_recovery_files_for(closing_id);
         clear_find_bar_texts(app);
         after_tab_switch(app);
         return;
@@ -8168,6 +8201,7 @@ fn close_active_tab(app: &mut App) {
     swap_in(app, &mut state);
     drop(state); // the closed document's state
     app.tabs.closed(closing);
+    delete_recovery_files_for(closing_id);
     after_tab_switch(app);
 }
 
@@ -8185,8 +8219,10 @@ fn request_close_tab(app: &mut App, index: usize) -> bool {
                 .tabs
                 .parked_index(index)
                 .expect("a parked tab has a parked index");
+            let closed_id = tab_doc_id(app, index);
             app.parked.remove(pi);
             app.tabs.closed(index);
+            delete_recovery_files_for(closed_id);
             invalidate(app);
             return true;
         }
@@ -8377,6 +8413,9 @@ fn restore_session(app: &mut App) {
     let startup_path = app.editor.path().map(|p| p.to_string_lossy().into_owned());
     let startup_untouched = startup_path.is_none() && !app.editor.is_dirty();
     app.suppress_recovery_delete = true;
+    // A path already open in a tab — the startup document, or a
+    // document an accepted crash recovery produced — is not
+    // opened twice.
     let mut rest = paths.iter().filter(|p| Some(*p) != startup_path.as_ref());
     if startup_untouched {
         if let Some(first) = rest.next() {
@@ -8384,7 +8423,9 @@ fn restore_session(app: &mut App) {
         }
     }
     for path in rest {
-        open_path_in_new_tab(app, Path::new(path));
+        if tab_index_with_path(app, path).is_none() {
+            open_path_in_new_tab(app, Path::new(path));
+        }
     }
     app.suppress_recovery_delete = false;
     if let Some(index) = tab_index_with_path(app, &paths[want_active]) {
@@ -8833,7 +8874,7 @@ fn do_save(app: &mut App) -> bool {
     check_external_change(app);
     match app.editor.save_with_options(&gui_save_options(app)) {
         Ok(report) => {
-            delete_recovery_files();
+            delete_recovery_files_for(app.doc_id);
             app.last_edit = None;
             after_save_tracking(app, false);
             note_fast_clone_fallback(app, &report);
@@ -8869,7 +8910,7 @@ fn do_save_as(app: &mut App) -> bool {
         .save_as_with_options(&path, &gui_save_options(app))
     {
         Ok(report) => {
-            delete_recovery_files();
+            delete_recovery_files_for(app.doc_id);
             app.last_edit = None;
             after_save_tracking(app, true);
             note_fast_clone_fallback(app, &report);
@@ -14535,85 +14576,106 @@ fn hide_hover(app: &mut App) {
 }
 
 // ---------------------------------------------------------------------------
-// Recovery (never lose the user's work), in two forms:
+// Recovery (never lose the user's work), in two forms, with one
+// record per open document in the store in `crate::recovery`
+// (`data/recovery/doc-<id>.*`, plus the legacy single record the
+// store still reads):
 //
-// * Delta recovery (roadmap item 7) for documents backed by a file:
-//   data/recovery2.bin holds the piece-table state — the edit log —
-//   plus the original file's fingerprint (src/recovery.rs). Any
-//   document size; the file itself is never copied.
-// * A content snapshot for documents with no backing file:
-//   data/recovery.bin + data/recovery.json, capped at
-//   RECOVERY_MAX_BYTES as before.
+// * Delta recovery (roadmap item 7) for documents backed by a file
+//   whose piece table reads from that file: the record holds the
+//   piece-table state — the edit log — plus the original file's
+//   fingerprint (src/recovery.rs). Any document size; the file
+//   itself is never copied. A document restored from a delta
+//   record keeps this form: its table reads from the verified
+//   original, so the next capture records the restored state plus
+//   every later edit, and a second crash loses nothing.
+// * A content snapshot for documents with no delta base (untitled
+//   documents, and snapshot-restored documents until they save):
+//   capped at RECOVERY_MAX_BYTES as before.
 //
-// Both are written debounced (1 s after the last edit) and deleted
-// on a successful save, a clean exit, and a fresh open.
+// Records are written debounced (1 s after the last edit) for the
+// active document, flushed for a document when its tab is switched
+// away from, and serviced for parked documents by the tick. A
+// record is deleted when its own document is saved or closed; a
+// clean window exit deletes every record.
 // ---------------------------------------------------------------------------
 
-fn recovery_paths() -> (PathBuf, PathBuf) {
-    let dir = crate::settings::data_dir();
-    (dir.join("recovery.bin"), dir.join("recovery.json"))
+/// The data directory every recovery record lives under.
+fn recovery_data_dir() -> PathBuf {
+    crate::settings::data_dir()
 }
 
-fn recovery2_path() -> PathBuf {
-    crate::settings::data_dir().join("recovery2.bin")
-}
-
+/// Delete every recovery record (a clean exit only).
 fn delete_recovery_files() {
-    let (bin, json) = recovery_paths();
-    let _ = std::fs::remove_file(bin);
-    let _ = std::fs::remove_file(json);
-    let _ = std::fs::remove_file(recovery2_path());
+    crate::recovery::clear_all_records(&recovery_data_dir());
 }
 
-/// Write whichever recovery form fits the current document.
-/// Returns false when the delta form applies but the original
-/// file's fingerprint has not arrived yet — the caller (the tick)
-/// then keeps the debounce open and retries shortly.
-fn write_recovery(app: &App) -> bool {
-    if app.editor.path().is_some() && app.doc_mmap.is_some() {
-        match &app.doc_fingerprint {
-            Some(fingerprint) => {
-                let path = app.editor.path().expect("checked above");
-                let state = crate::recovery::capture(
-                    app.editor.table(),
-                    path,
-                    fingerprint,
-                    app.editor.caret(),
-                    app.editor.encoding(),
-                );
-                let dir = crate::settings::data_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                if std::fs::write(recovery2_path(), state.to_bytes()).is_ok() {
-                    // The delta record supersedes any snapshot of
-                    // the same document.
-                    let (bin, json) = recovery_paths();
-                    let _ = std::fs::remove_file(bin);
-                    let _ = std::fs::remove_file(json);
+/// Delete one document's recovery record.
+fn delete_recovery_files_for(id: u64) {
+    crate::recovery::remove_record(&recovery_data_dir(), id);
+}
+
+/// Write the recovery record for one document. Returns false when
+/// the delta form applies but the original file's fingerprint has
+/// not arrived yet — the caller then keeps the debounce open and
+/// retries shortly.
+fn capture_recovery_record(
+    id: u64,
+    editor: &Editor,
+    fingerprint: Option<&crate::recovery::FileFingerprint>,
+    delta_base: bool,
+) -> bool {
+    let data_dir = recovery_data_dir();
+    if delta_base {
+        if let Some(path) = editor.path() {
+            return match fingerprint {
+                Some(fingerprint) => {
+                    let state = crate::recovery::capture(
+                        editor.table(),
+                        path,
+                        fingerprint,
+                        editor.caret(),
+                        editor.encoding(),
+                    );
+                    crate::recovery::write_delta_record(&data_dir, id, &state).is_ok()
                 }
-                true
-            }
-            None => false,
+                None => false,
+            };
         }
+    }
+    write_snapshot_recovery(id, editor);
+    true
+}
+
+/// Write the active document's recovery record.
+fn write_recovery(app: &App) -> bool {
+    capture_recovery_record(
+        app.doc_id,
+        &app.editor,
+        app.doc_fingerprint.as_ref(),
+        app.recovery_delta_base,
+    )
+}
+
+/// Settle the active document's recovery record: a dirty document
+/// writes its record; a clean document has no unsaved work to
+/// recover, so its record goes. Returns false only when a write
+/// must wait for the fingerprint.
+fn flush_recovery(app: &App) -> bool {
+    if app.editor.is_dirty() {
+        write_recovery(app)
     } else {
-        write_snapshot_recovery(app);
+        delete_recovery_files_for(app.doc_id);
         true
     }
 }
 
-fn write_snapshot_recovery(app: &App) {
-    if app.editor.total_len() > RECOVERY_MAX_BYTES {
+fn write_snapshot_recovery(id: u64, editor: &Editor) {
+    if editor.total_len() > RECOVERY_MAX_BYTES {
         return;
     }
-    let (bin, json) = recovery_paths();
-    if let Some(parent) = bin.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let bytes = app.editor.table().read(0, app.editor.total_len());
-    if std::fs::write(&bin, &bytes).is_err() {
-        return;
-    }
-    let path = app
-        .editor
+    let bytes = editor.table().read(0, editor.total_len());
+    let path = editor
         .path()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -14625,14 +14687,55 @@ fn write_snapshot_recovery(app: &App) {
         "{{\"path\": \"{}\", \"saved_at_unix\": {}, \"encoding\": \"{}\"}}",
         crate::settings::json_escape(&path),
         saved_at,
-        app.editor.encoding().name(),
+        editor.encoding().name(),
     );
-    let _ = std::fs::write(&json, meta);
+    let _ = crate::recovery::write_snapshot_record(&recovery_data_dir(), id, &bytes, &meta);
 }
 
-/// Extract a `"key": "value"` string from our own recovery JSON
-/// (written by [`write_recovery`] with [`crate::settings::json_escape`],
-/// so only `\"`, `\\` and `\u00XX` escapes can appear).
+/// Service the parked documents' recovery records from the tick:
+/// pick up any fingerprint a parked document's worker delivered,
+/// then write the record for each parked document whose debounce
+/// has elapsed. A document edits only while it is active, and its
+/// record is flushed when its tab is switched away from; this pass
+/// covers a record whose write had to wait for the fingerprint.
+fn service_parked_recovery(app: &mut App) {
+    for state in app.parked.iter_mut() {
+        if state.doc_fingerprint.is_none() {
+            let ready = match state.fingerprint_slot.try_lock() {
+                Ok(mut guard) => guard.take(),
+                Err(_) => None,
+            };
+            if let Some((epoch, fingerprint)) = ready {
+                if epoch == state.doc_epoch {
+                    state.doc_fingerprint = Some(fingerprint);
+                }
+            }
+        }
+        if let Some(when) = state.last_edit {
+            if when.elapsed() >= std::time::Duration::from_secs(1) {
+                let settled = if state.editor.is_dirty() {
+                    capture_recovery_record(
+                        state.id,
+                        &state.editor,
+                        state.doc_fingerprint.as_ref(),
+                        state.recovery_delta_base,
+                    )
+                } else {
+                    delete_recovery_files_for(state.id);
+                    true
+                };
+                if settled {
+                    state.last_edit = None;
+                }
+            }
+        }
+    }
+}
+
+/// Extract a `\"key\": \"value\"` string from our own recovery JSON
+/// (written by [`write_snapshot_recovery`] with
+/// [`crate::settings::json_escape`], so only `\"`, `\` and
+/// `\u00XX` escapes can appear).
 fn json_string_value(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let at = json.find(&needle)?;
@@ -14666,40 +14769,61 @@ fn json_string_value(json: &str, key: &str) -> Option<String> {
     }
 }
 
-/// Startup recovery check: the delta record first (roadmap item
-/// 7), then the content snapshot. Returns the editor to start with
-/// — plus, for a delta recovery, the original file's fingerprint,
-/// so the tracking setup can adopt it instead of recomputing it —
-/// or `None` for the normal startup path.
-fn recovery_startup_editor() -> Option<(Editor, Option<crate::recovery::FileFingerprint>)> {
-    if let Some(handled) = delta_recovery_startup() {
-        return handled;
-    }
-    snapshot_recovery_startup().map(|editor| (editor, None))
+/// One document restored at startup: its editor, plus — for a
+/// delta restore — the original file's fingerprint, so the
+/// tracking setup can adopt it instead of recomputing it.
+struct RecoveredDoc {
+    editor: Editor,
+    fingerprint: Option<crate::recovery::FileFingerprint>,
+    delta_base: bool,
 }
 
-/// The delta half of the startup check. The outer `Option` says
-/// whether a delta record existed and was dealt with; the inner
-/// one is the startup result in [`recovery_startup_editor`]'s
-/// shape (`None` = start blank).
-fn delta_recovery_startup() -> Option<Option<(Editor, Option<crate::recovery::FileFingerprint>)>> {
-    let path2 = recovery2_path();
-    let bytes = std::fs::read(&path2).ok()?;
-    let state = match crate::recovery::RecoveryState::from_bytes(&bytes) {
-        Ok(state) => state,
-        Err(_) => {
-            // A corrupt record can never be rebuilt; drop it and
-            // let the snapshot check run.
-            let _ = std::fs::remove_file(&path2);
-            return None;
+/// Startup recovery check: every record in the store is offered in
+/// turn, oldest identity first (the legacy record first). Each
+/// accepted record becomes one tab. A record whose original file
+/// changed is reported and dropped without blocking the rest; a
+/// declined record is dropped; an accepted record stays in place
+/// until the next edit's capture replaces it or the document is
+/// saved, exactly as a single record behaved before the store.
+fn recovery_startup_editors() -> Vec<RecoveredDoc> {
+    let data_dir = recovery_data_dir();
+    let mut recovered = Vec::new();
+    for id in crate::recovery::record_ids(&data_dir) {
+        let record = match crate::recovery::load_record(&data_dir, id) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(_) => {
+                // A corrupt record can never be rebuilt; drop that
+                // one record and keep checking the rest.
+                delete_recovery_files_for(id);
+                continue;
+            }
+        };
+        match record {
+            crate::recovery::StoredRecord::Delta(state) => {
+                if let Some(doc) = delta_recovery_offer(id, &state) {
+                    recovered.push(doc);
+                }
+            }
+            crate::recovery::StoredRecord::Snapshot { bytes, meta } => {
+                if let Some(doc) = snapshot_recovery_offer(id, bytes, &meta) {
+                    recovered.push(doc);
+                }
+            }
         }
-    };
+    }
+    recovered
+}
+
+/// Offer one delta record: rebuild it against its original file,
+/// ask, and build the editor on acceptance.
+fn delta_recovery_offer(id: u64, state: &crate::recovery::RecoveryState) -> Option<RecoveredDoc> {
     let table = match state.rebuild() {
         Ok(table) => table,
         Err(crate::recovery::RecoveryError::OriginalChanged(_)) => {
-            // The file moved on without these edits: say so plainly,
-            // drop the recovery, and start normally.
-            delete_recovery_files();
+            // The file moved on without these edits: say so plainly
+            // and drop this record; the other records still run.
+            delete_recovery_files_for(id);
             message_box(
                 std::ptr::null_mut(),
                 &format!(
@@ -14709,12 +14833,12 @@ fn delta_recovery_startup() -> Option<Option<(Editor, Option<crate::recovery::Fi
                 "VeloEdit",
                 MB_OK | MB_ICONINFORMATION,
             );
-            return Some(None);
+            return None;
         }
         Err(_) => {
-            // The original is gone or unreadable: nothing to rebuild
-            // against. Drop the record and let the snapshot check run.
-            let _ = std::fs::remove_file(&path2);
+            // The original is gone or unreadable: nothing to
+            // rebuild against. Drop this record only.
+            delete_recovery_files_for(id);
             return None;
         }
     };
@@ -14728,8 +14852,8 @@ fn delta_recovery_startup() -> Option<Option<(Editor, Option<crate::recovery::Fi
         MB_YESNO | MB_ICONQUESTION,
     );
     if answer != IDYES {
-        delete_recovery_files();
-        return Some(None);
+        delete_recovery_files_for(id);
+        return None;
     }
     let path = PathBuf::from(&state.original_path);
     let sample = table.read(0, table.len().min(64 * 1024));
@@ -14745,18 +14869,18 @@ fn delta_recovery_startup() -> Option<Option<(Editor, Option<crate::recovery::Fi
         mtime_nanos: state.original_mtime_nanos,
         sha256: state.original_sha256,
     };
-    Some(Some((editor, Some(fingerprint))))
+    Some(RecoveredDoc {
+        editor,
+        fingerprint: Some(fingerprint),
+        delta_base: true,
+    })
 }
 
-/// The snapshot half of the startup check: if a snapshot exists and
-/// the file on disk does not match it, ask whether to open the
-/// recovered copy. Returns the editor to start with, or `None` for
-/// the normal startup path.
-fn snapshot_recovery_startup() -> Option<Editor> {
-    let (bin, json) = recovery_paths();
-    let meta = std::fs::read_to_string(&json).ok()?;
-    let bytes = std::fs::read(&bin).ok()?;
-    let path_string = json_string_value(&meta, "path")?;
+/// Offer one snapshot record: if the snapshot differs from the
+/// file on disk (or names no file), ask whether to open the
+/// recovered copy.
+fn snapshot_recovery_offer(id: u64, bytes: Vec<u8>, meta: &str) -> Option<RecoveredDoc> {
+    let path_string = json_string_value(meta, "path")?;
     let differs = if path_string.is_empty() {
         true // an untitled document exists only in the snapshot
     } else {
@@ -14767,7 +14891,7 @@ fn snapshot_recovery_startup() -> Option<Editor> {
         }
     };
     if !differs {
-        delete_recovery_files();
+        delete_recovery_files_for(id);
         return None;
     }
     let answer = message_box(
@@ -14784,7 +14908,7 @@ fn snapshot_recovery_startup() -> Option<Editor> {
         MB_YESNO | MB_ICONQUESTION,
     );
     if answer != IDYES {
-        delete_recovery_files();
+        delete_recovery_files_for(id);
         return None;
     }
     let path = if path_string.is_empty() {
@@ -14794,7 +14918,45 @@ fn snapshot_recovery_startup() -> Option<Editor> {
     };
     let mut editor = Editor::open_from_bytes(bytes, path, false);
     editor.mark_dirty();
-    Some(editor)
+    Some(RecoveredDoc {
+        editor,
+        fingerprint: None,
+        delta_base: false,
+    })
+}
+
+/// Install the startup-recovered documents past the first as tabs
+/// of their own, then return to the first tab. The first recovered
+/// document is already the startup document.
+fn install_recovered_tabs(app: &mut App, extra: Vec<RecoveredDoc>) {
+    if extra.is_empty() {
+        return;
+    }
+    app.suppress_recovery_delete = true;
+    for doc in extra {
+        new_tab(app);
+        let RecoveredDoc {
+            mut editor,
+            fingerprint,
+            delta_base,
+        } = doc;
+        editor.set_undo_limits(
+            app.settings.undo_limit,
+            app.settings.undo_byte_budget_mb * 1024 * 1024,
+        );
+        editor.seed_line_index();
+        let sample = editor.table().read(0, editor.total_len().min(64 * 1024));
+        app.eol = detect_eol(&sample);
+        app.editor = editor;
+        app.recovery_delta_base = delta_base;
+        begin_document_tracking(app);
+        if let Some(fingerprint) = fingerprint {
+            app.doc_fingerprint = Some(fingerprint);
+        }
+        after_tab_switch(app);
+    }
+    app.suppress_recovery_delete = false;
+    switch_tab(app, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -18694,14 +18856,17 @@ unsafe extern "system" fn wnd_proc(
                     // Recovery: one second after the last edit,
                     // write the record. A delta write that must wait
                     // for the fingerprint keeps the debounce open
-                    // and retries on a later tick.
+                    // and retries on a later tick. Parked documents
+                    // are serviced too, so every tab's record stays
+                    // current, not only the active tab's.
                     if let Some(when) = app.last_edit {
                         if when.elapsed() >= std::time::Duration::from_secs(1)
-                            && (!app.editor.is_dirty() || write_recovery(app))
+                            && flush_recovery(app)
                         {
                             app.last_edit = None;
                         }
                     }
+                    service_parked_recovery(app);
                 }
                 _ => {}
             }
@@ -19113,6 +19278,11 @@ pub fn run_gui(options: &CliOptions) -> i32 {
     // A delta recovery hands back the original file's fingerprint
     // alongside the editor; the tracking setup below adopts it.
     let mut recovered_fingerprint: Option<crate::recovery::FileFingerprint> = None;
+    // The startup document's delta-capture soundness, and every
+    // recovered document past the first: each becomes a tab of its
+    // own once the window exists.
+    let mut startup_delta_base = options.file.is_some();
+    let mut extra_recovered: Vec<RecoveredDoc> = Vec::new();
     let mut editor = if let Some(file) = &options.file {
         let path = Path::new(file);
         match MmapFile::open(path) {
@@ -19145,10 +19315,13 @@ pub fn run_gui(options: &CliOptions) -> i32 {
             }
         }
     } else if !options.read_only {
-        match recovery_startup_editor() {
-            Some((recovered, fingerprint)) => {
-                recovered_fingerprint = fingerprint;
-                recovered
+        let mut recovered = recovery_startup_editors().into_iter();
+        match recovered.next() {
+            Some(doc) => {
+                recovered_fingerprint = doc.fingerprint;
+                startup_delta_base = doc.delta_base;
+                extra_recovered = recovered.collect();
+                doc.editor
             }
             None => Editor::new_empty(),
         }
@@ -19253,6 +19426,7 @@ pub fn run_gui(options: &CliOptions) -> i32 {
         fingerprint_slot: Arc::new(Mutex::new(None)),
         doc_epoch: 0,
         doc_fingerprint: None,
+        recovery_delta_base: startup_delta_base,
         status: std::ptr::null_mut(),
         status_right: std::ptr::null_mut(),
         eol: startup_eol,
@@ -19451,7 +19625,11 @@ pub fn run_gui(options: &CliOptions) -> i32 {
     // last clean exit left behind — unless this launch was given
     // a file to open (or is the read-only snapshot view), which
     // takes precedence exactly like the recovery prompts do.
+    // Every accepted crash recovery past the first gets its own
+    // tab first, so the session restore never opens a recovered
+    // document's file a second time.
     if options.file.is_none() && !options.read_only {
+        install_recovered_tabs(app, std::mem::take(&mut extra_recovered));
         restore_session(app);
     }
 
@@ -19875,6 +20053,48 @@ mod tests {
             IID_IDWRITE_FACTORY.data4,
             [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]
         );
+    }
+
+    /// Crash recovery is per document: the shell writes through
+    /// the store in `crate::recovery` keyed by the document id, a
+    /// tab switch flushes the outgoing document's record, and the
+    /// tick services parked documents too. The store's own tests
+    /// prove the record behaviour; this contract holds the wiring.
+    #[test]
+    fn recovery_records_are_per_document() {
+        let src = include_str!("gui_win.rs");
+        assert!(src.contains("crate::recovery::write_delta_record(&data_dir, id, &state)"));
+        assert!(src.contains("crate::recovery::write_snapshot_record("));
+        assert!(src.contains("fn service_parked_recovery"));
+        assert!(src.contains("service_parked_recovery(app);"));
+        let switch = src.split("fn switch_tab").nth(1).expect("switch_tab");
+        let before_park = switch
+            .split("park_live(app)")
+            .next()
+            .expect("switch_tab parks the live document");
+        assert!(before_park.contains("write_recovery(app)"));
+        // A save clears only its own document's record; the
+        // clear-everything path is the clean exit only.
+        assert!(src.contains("delete_recovery_files_for(app.doc_id)"));
+    }
+
+    /// A document restored from a delta record keeps the delta
+    /// form: capture keys on the delta-base flag, never on the
+    /// live mapping (a restored document has none), so edits made
+    /// after a restore are recaptured as a delta.
+    #[test]
+    fn delta_capture_survives_a_restore() {
+        let src = include_str!("gui_win.rs");
+        let capture = src
+            .split("fn capture_recovery_record")
+            .nth(1)
+            .expect("capture_recovery_record")
+            .split("fn write_snapshot_recovery")
+            .next()
+            .expect("capture body");
+        assert!(capture.contains("delta_base"));
+        assert!(!capture.contains("doc_mmap"));
+        assert!(src.contains("delta_base: true"));
     }
 
     /// The vtable slots that were wrong in v1.0.0, pinned to the

@@ -1836,6 +1836,25 @@ scored from real Windows evidence before any release.
   duty. PARITY's split row updated to match. Windows runtime
   of (3) and (4) **Unverified** until the owner's next run.
 
+- 2026-12-10, per-document crash recovery (v1.1.5): the single
+  recovery record became a per-document store in `recovery.rs`
+  (`data/recovery/doc-<id>.delta` / `doc-<id>.snap`), so every
+  open tab has a record, not only the active one. The shell
+  writes a document's record on the edit debounce, on a tab
+  switch away from it, and from a parked-document pass in the
+  tick. Capture keys on a per-document delta-base flag instead
+  of the live mapping, so a document restored from a delta
+  record recaptures its later edits as a delta and a second
+  crash loses nothing (host test: capture, restore, edit,
+  capture, restore, byte for byte). The pre-store single records
+  still load as one legacy record; a record whose original
+  changed is dropped and reported without blocking the rest; a
+  save or close removes only its own document's record, and a
+  clean exit removes all records. Full host gate green, plus
+  the Windows-target check; the GUI wiring is held by
+  source-contract tests in `gui_win.rs`. Windows runtime
+  **Unverified**.
+
 ## Known gaps (honest list)
 
 - The installers have been *built* by the release workflow and their
