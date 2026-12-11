@@ -6,7 +6,7 @@ Open and edit large text and binary files on Windows without loading the whole f
 
 ## Start here
 
-Choose the portable ZIP or a Windows installer. Opening speed depends on the file, drive, and system.
+Choose the Windows Setup file or the PortableApps.com installer. Older releases offer a portable ZIP.
 
 [Downloads](https://github.com/SeanShaffer88/VeloEdit/releases)
 
@@ -20,27 +20,13 @@ Choose the portable ZIP or a Windows installer. Opening speed depends on the fil
 
 ## Install
 
-Releases are built by the release workflow
-(`.github/workflows/release.yml`) on a Windows runner when a version
-tag is published, and each release ships exactly these assets:
+The updated workflow builds these files for the next release:
 
-- `VeloEdit-v<version>-x64-Setup.exe` — the installer (NSIS script:
-  `installer/VeloEdit.nsi`). Per-user install to
-  `%LOCALAPPDATA%\Programs\VeloEdit` — no administrator prompt — with a
-  Start Menu shortcut and an Add/Remove Programs entry; the uninstaller
-  can also remove the `data/` folder if you tick that option.
-- `VeloEdit-v<version>-x64-Setup.msi` — the enterprise installer (WiX v4
-  script: `installer/Package.wxs`). Per-user package with major-upgrade
-  support for managed deployments.
-- `VeloEdit-v<version>-x64-Portable.zip` — unzip anywhere and run
-  `VeloEdit.exe`; all settings live in the `data/` folder inside the same
-  folder as the program (the zip includes a `data/README-data.txt`
-  explaining it).
-- `SHA256SUMS.txt` — SHA-256 checksums for verifying the downloads.
+- `VeloEdit-v<version>-x64-Setup.exe` installs VeloEdit for your Windows account. It does not need administrator rights.
+- `VeloEditPortable_<version>.paf.exe` installs a portable copy. Choose a writable folder, then open `VeloEditPortable.exe`. To move the app, close it and move the whole `VeloEditPortable` folder.
+- `SHA256SUMS.txt` contains the checksums for both downloads.
 
-The four assets are published with each release on the Releases
-page; the 1.0.0, 1.1.0, and 1.1.1 assets were downloaded after publishing
-and their SHA-256 hashes verified against `SHA256SUMS.txt`.
+The current 1.1.5 release and older releases keep their original downloads. To move settings from a ZIP copy, close both copies and make a backup. Copy the contents of the old `data` folder to the new portable copy's `Data` folder.
 
 ## App preview
 
@@ -621,7 +607,7 @@ docs/SPEC.md          The complete engineering specification (governs design)
 docs/PARITY.md        Operation registry: core API, CLI form, GUI form
 docs/BENCHMARKS.md    SPEC §8 evidence: what is measured, what is not
 installer/            Release packaging: VeloEdit.nsi (NSIS Setup exe),
-                      Package.wxs (WiX v4 MSI)
+                      portableapps-tools.json (pinned PortableApps.com build tools)
 scripts/              Run-Benchmarks.ps1 — the benchmark harness
                       (sparse fixtures, timed headless operations)
 src/lib.rs            Library root and the operation (op_*) surface

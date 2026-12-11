@@ -197,8 +197,7 @@ pub enum EditAction {
 ### 6.1 Strict Asset Manifest
 
 * **Setup Installer:** `VeloEdit-v1.0.0-x64-Setup.exe` (Self-extracting, embedded payload)
-* **Enterprise MSI:** `VeloEdit-v1.0.0-x64-Setup.msi` (Native WiX v4 build)
-* **Zero-Install Portable:** `VeloEdit-v1.0.0-x64-Portable.zip` (Contains standalone `VeloEdit.exe` and localized `data/` sandbox folder)
+* **PortableApps.com installer:** `VeloEditPortable_<version>.paf.exe`. It installs the same x64 executable as `VeloEditPortable.exe`. The package keeps user data in `Data/` when it updates.
 * **Checksum Manifest:** `SHA256SUMS.txt` accompanying all releases.
 
 ### 6.2 Portability & Sandboxing Standard

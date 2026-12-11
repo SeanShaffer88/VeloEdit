@@ -1,0 +1,12 @@
+{
+  "commit": "31a9c3d16f2c2843cf6d86851048bdb2ee240378",
+  "tools": {
+    "build-paf.ps1": "711698cf0a70618f07f6ba2592d287ee56bb4309bfb7e6142def6588d877c698",
+    "check-package.py": "67fe48407d7b634408140d4ca4195ad7010b4b42f3b2d4094537358ade15ad2b",
+    "tools-manifest.json": "3f3fad757bdd2995224bb324ded4c29323dbd961297c84f09d0d28fae6c0df81"
+  },
+  "installer": {
+    "url": "https://download2.portableapps.com/portableapps/PortableApps.comInstaller/PortableApps.comInstaller_3.9.26.paf.exe",
+    "sha256": "819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa"
+  }
+}

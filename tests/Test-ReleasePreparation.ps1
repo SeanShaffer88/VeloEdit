@@ -47,7 +47,6 @@ $cases = @(
  @{name='bad head'; refs=@("$sha`t$tagRef"); head='invalid'; pass=$false},
  @{name='lock mismatch'; refs=@("$sha`t$tagRef"); mismatch='Cargo.lock'; pass=$false},
  @{name='NSIS mismatch'; refs=@("$sha`t$tagRef"); mismatch='installer/VeloEdit.nsi'; pass=$false},
- @{name='WiX mismatch'; refs=@("$sha`t$tagRef"); mismatch='installer/Package.wxs'; pass=$false},
  @{name='version mismatch'; refs=@("$sha`t$tagRef"); version='9.9.9'; pass=$false}
 )
 Push-Location $root
@@ -66,14 +65,16 @@ try {
  }
  if ($workflow -notmatch "--verify-tag --target '\$\{\{ steps.source.outputs.sha \}\}'") { throw 'Missing SHA binding' }
  if ($workflow -match '--clobber|gh release upload') { throw 'Publication must fail closed' }
- if ($workflow.IndexOf('./scripts/Test-MsiArtifact.ps1') -gt $workflow.IndexOf('      - name: Generate SHA256SUMS.txt') -or $workflow -notmatch './scripts/Test-MsiArtifact.ps1') { throw 'MSI audit must precede publication checksums' }
  $ci = Microsoft.PowerShell.Management\Get-Content "$root/.github/workflows/ci.yml" -Raw
  foreach ($text in @($ci,$workflow)) {
-  if ($text -notmatch 'Package.wxs -arch x64 -ext WixToolset.UI.wixext') { throw 'Missing explicit MSI architecture' }
-  if ($text -notmatch './tests/Test-MsiContract.ps1') { throw 'Missing MSI fixtures' }
+  if ($text -match '\.msi|\.zip|Package\.wxs|WixToolset') { throw 'Legacy formats must not enter these workflows' }
+  if ($text -notmatch './scripts/Build-ReleasePackages.ps1') { throw 'Missing shared packaging gate' }
  }
  if ($ci -notmatch 'contents: read' -or $ci -match 'contents: write|gh release') { throw 'Candidate CI must be read-only' }
- if ($ci.IndexOf('./scripts/Test-MsiArtifact.ps1') -gt $ci.IndexOf('uses: actions/upload-artifact') -or $ci -notmatch 'if-no-files-found: error') { throw 'Candidate upload must follow audit' }
+ if ($ci.IndexOf('./scripts/Build-ReleasePackages.ps1') -gt $ci.IndexOf('uses: actions/upload-artifact') -or $ci -notmatch 'if-no-files-found: error') { throw 'Candidate upload must follow verification' }
+ foreach ($name in @('VeloEdit-v$version-x64-Setup.exe','VeloEditPortable_$version.paf.exe','SHA256SUMS.txt')) {
+  if (-not $workflow.Contains($name)) { throw "Missing release asset: $name" }
+ }
 } finally {
  Pop-Location
  Remove-Item -LiteralPath $env:GITHUB_OUTPUT -ErrorAction SilentlyContinue
