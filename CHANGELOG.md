@@ -3,6 +3,11 @@
 All notable changes to VeloEdit are recorded here. Versions follow the
 release asset naming in the specification.
 
+## Unreleased
+
+- Use the PortableApps.com installer for a portable copy. It replaces the ZIP file.
+- Use the Setup EXE to install VeloEdit in Windows. The release no longer includes an MSI file.
+
 ## [1.1.5] - 2026-12-10
 
 ### Fixed

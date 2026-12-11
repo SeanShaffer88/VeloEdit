@@ -5,12 +5,8 @@
 # merge to main without releasing. Never push a release tag without the
 # project owner's explicit confirmation (PROJECT_RULES.md).
 #
-# It builds the three §6.1 assets from the tagged commit on a Windows
-# runner — VeloEdit-v<version>-x64-Setup.exe (NSIS),
-# VeloEdit-v<version>-x64-Setup.msi (WiX v4), and
-# VeloEdit-v<version>-x64-Portable.zip — plus SHA256SUMS.txt, and attaches
-# all four to the GitHub Release for the tag. The full test gate runs
-# BEFORE any packaging; a failing test fails the release.
+# Builds Setup and PortableApps.com installers plus SHA256SUMS.txt from the
+# tagged commit. Tests run before packaging.
 name: Release
 
 on:
@@ -73,20 +69,16 @@ jobs:
           $cargo = Get-Content Cargo.toml -Raw
           $lock = Get-Content Cargo.lock -Raw
           $nsis = Get-Content installer/VeloEdit.nsi -Raw
-          $wix = Get-Content installer/Package.wxs -Raw
           $version = [regex]::Escape($env:RELEASE_VERSION)
           if ($cargo -cnotmatch "(?m)^version = `"$version`"\r?$") { throw 'Cargo version mismatch' }
           if ($lock -cnotmatch "(?s)name = `"veloedit`"\r?\nversion = `"$version`"") { throw 'Cargo lock version mismatch' }
           if ($nsis -cnotmatch "(?m)^!define VERSION `"$version`"\r?$") { throw 'NSIS version mismatch' }
-          if ($wix -cnotmatch "Version=`"$version`"") { throw 'WiX version mismatch' }
           "sha=$head" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       # ---- Gate first: nothing is packaged unless the whole gate passes.
       - name: Release contract checks (offline mocks)
         shell: pwsh
-        run: |
-          ./tests/Test-ReleasePreparation.ps1
-          ./tests/Test-MsiContract.ps1
+        run: ./tests/Test-ReleasePreparation.ps1
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -98,95 +90,22 @@ jobs:
       - name: Build release (x86_64-pc-windows-msvc, crt-static)
         run: cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Stage the assets folder
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install NSIS
         shell: pwsh
         run: |
-          $version = '${{ steps.tag.outputs.version }}'
-          New-Item -ItemType Directory -Force dist | Out-Null
-          $exe = "target\x86_64-pc-windows-msvc\release\VeloEdit.exe"
-
-          # Portable layout: exe + LICENSE + an empty data/ entry whose
-          # README explains what the folder is for (portable mode).
-          New-Item -ItemType Directory -Force stage-portable\data | Out-Null
-          Copy-Item $exe stage-portable\VeloEdit.exe
-          Copy-Item LICENSE stage-portable\LICENSE
-          @(
-            "VeloEdit portable data folder"
-            ""
-            "Everything VeloEdit remembers lives in this folder, next to the"
-            "program: settings.json (theme, accent, font size, window"
-            "position, recent files) and, while you edit, one crash-"
-            "recovery record for each open document in the recovery"
-            "folder. Nothing is written to %APPDATA%, and the"
-            "only registry entry is the Explorer menu item, added only"
-            "if you ask for it (--install-shell) — so the whole program"
-            "folder stays portable."
-            ""
-            "Deleting this folder resets VeloEdit to its first-run state."
-          ) | Set-Content stage-portable\data\README-data.txt
-          Compress-Archive -Path stage-portable\* -DestinationPath "dist\VeloEdit-v$version-x64-Portable.zip"
-
-      - name: Build the NSIS Setup exe
-        shell: pwsh
-        run: |
-          $version = '${{ steps.tag.outputs.version }}'
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+          $installed = Join-Path (Get-Item -LiteralPath 'Env:ProgramFiles(x86)').Value 'NSIS/makensis.exe'
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $installed)) {
             choco install nsis -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed: $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
           }
-          # The choco install lands in "Program Files (x86)\NSIS", which is
-          # not on this process's PATH - resolve the exe explicitly.
-          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) {
-            foreach ($candidate in @(
-              "C:\Program Files (x86)\NSIS\makensis.exe",
-              "C:\Program Files\NSIS\makensis.exe"
-            )) {
-              if (Test-Path $candidate) { $makensis = $candidate; break }
-            }
-          }
-          if (-not $makensis) { throw "makensis.exe not found after install" }
-          & $makensis "-DEXE_PATH=$PWD\target\x86_64-pc-windows-msvc\release\VeloEdit.exe" "-DOUT_DIR=$PWD\dist" installer\VeloEdit.nsi
-          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
-          if (-not (Test-Path "dist\VeloEdit-v$version-x64-Setup.exe")) { throw "Setup exe was not produced" }
 
-      - name: Build the WiX MSI
+      - name: Build and validate release packages
         shell: pwsh
-        run: |
-          $version = '${{ steps.tag.outputs.version }}'
-          dotnet tool install --global wix --version "4.0.6"
-          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed: $LASTEXITCODE" }
-          $env:PATH = "$env:PATH;$env:USERPROFILE\.dotnet\tools"
-          # The extension version must match the tool's major version:
-          # an unpinned "wix extension add" fetches the latest extension
-          # (v7), which a WiX v4 tool cannot load (WIX0144).
-          wix extension add WixToolset.UI.wixext/4.0.6
-          if ($LASTEXITCODE -ne 0) { throw "wix extension add failed with exit code $LASTEXITCODE" }
-          wix build installer\Package.wxs -arch x64 -ext WixToolset.UI.wixext -o "dist\VeloEdit-v$version-x64-Setup.msi"
-          if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
-
-      - name: Validate the MSI metadata and payload
-        shell: pwsh
-        run: |
-          ./scripts/Test-MsiArtifact.ps1 -MsiPath 'dist/VeloEdit-v${{ steps.tag.outputs.version }}-x64-Setup.msi' -ExecutablePath target/x86_64-pc-windows-msvc/release/VeloEdit.exe -LicensePath LICENSE -ExpectedVersion '${{ steps.tag.outputs.version }}' -OutputDirectory dist/msi-audit
-
-      - name: Generate SHA256SUMS.txt
-        shell: pwsh
-        working-directory: dist
-        run: |
-          $version = '${{ steps.tag.outputs.version }}'
-          $assets = @(
-            "VeloEdit-v$version-x64-Setup.exe",
-            "VeloEdit-v$version-x64-Setup.msi",
-            "VeloEdit-v$version-x64-Portable.zip"
-          )
-          $lines = foreach ($asset in $assets) {
-            if (-not (Test-Path $asset)) { throw "Missing asset: $asset" }
-            $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
-            "$hash  $asset"
-          }
-          $lines | Set-Content SHA256SUMS.txt
-          Get-ChildItem | Format-Table Name, Length
+        run: ./scripts/Build-ReleasePackages.ps1 -ExecutablePath target/x86_64-pc-windows-msvc/release/VeloEdit.exe -OutputDirectory dist
 
       # ---- Release notes: the CHANGELOG's section for this version, when
       # it can be extracted; otherwise a short fixed factual body.
@@ -204,7 +123,7 @@ jobs:
           }
           $body | Set-Content release-notes.md
 
-      - name: Create the GitHub Release with the four assets
+      - name: Create the GitHub Release with the three assets
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -212,8 +131,7 @@ jobs:
           $version = '${{ steps.tag.outputs.version }}'
           $assets = @(
             "dist\VeloEdit-v$version-x64-Setup.exe",
-            "dist\VeloEdit-v$version-x64-Setup.msi",
-            "dist\VeloEdit-v$version-x64-Portable.zip",
+            "dist\VeloEditPortable_$version.paf.exe",
             "dist\SHA256SUMS.txt"
           )
           gh release create '${{ steps.tag.outputs.tag }}' $assets --verify-tag --target '${{ steps.source.outputs.sha }}' `
