@@ -22,7 +22,7 @@ on:
       tag:
         description: "Existing tag to build the release from"
         required: true
-        default: "v1.1.4"
+        default: "v1.1.5"
 
 permissions:
   contents: write
@@ -115,9 +115,9 @@ jobs:
             ""
             "Everything VeloEdit remembers lives in this folder, next to the"
             "program: settings.json (theme, accent, font size, window"
-            "position, recent files) and, while you edit a document up to"
-            "16 MB, the crash-recovery snapshot (recovery.bin /"
-            "recovery.json). Nothing is written to %APPDATA%, and the"
+            "position, recent files) and, while you edit, one crash-"
+            "recovery record for each open document in the recovery"
+            "folder. Nothing is written to %APPDATA%, and the"
             "only registry entry is the Explorer menu item, added only"
             "if you ask for it (--install-shell) — so the whole program"
             "folder stays portable."
