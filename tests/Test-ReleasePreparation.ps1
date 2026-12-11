@@ -11,7 +11,7 @@ $resolve = Block '      - name: Resolve the release tag' '      - uses: actions/
 $verify = Block '      - name: Verify existing tag and source versions' '      # ---- Gate first:'
 $sha = 'a' * 40
 $other = 'b' * 40
-$tagRef = 'refs/tags/v1.1.4'
+$tagRef = 'refs/tags/v1.1.5'
 function git {
  $global:LASTEXITCODE = 0
  if (($args -join '|') -ceq 'rev-parse|HEAD') { return $script:head }
@@ -22,24 +22,24 @@ function git {
 function Get-Content {
  param([string]$Path, [switch]$Raw)
  $text = Microsoft.PowerShell.Management\Get-Content -LiteralPath $Path -Raw
- if ($script:mismatch -and $Path -ceq $script:mismatch) { $text = $text.Replace('1.1.4','9.9.9') }
+ if ($script:mismatch -and $Path -ceq $script:mismatch) { $text = $text.Replace('1.1.5','9.9.9') }
  $text
 }
 $env:GITHUB_OUTPUT = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString() + ".txt")
 $env:GITHUB_REF = 'refs/heads/main'
-foreach ($tag in @('v1.1.4','v01.1.4','v1.1.4;throw 1','v1.1.4-rc1','V1.1.4',"v1.1.4`n")) {
+foreach ($tag in @('v1.1.5','v01.1.5','v1.1.5;throw 1','v1.1.5-rc1','V1.1.5',"v1.1.5`n")) {
  $env:RELEASE_INPUT_TAG = $tag
  $passed = $true
  try { & $resolve } catch { $passed = $false; Write-Output $_.Exception.Message }
- if ($passed -ne ($tag -ceq 'v1.1.4')) { throw "Tag validation failed: $tag" }
+ if ($passed -ne ($tag -ceq 'v1.1.5')) { throw "Tag validation failed: $tag" }
 }
-$env:RELEASE_TAG = 'v1.1.4'
-$env:RELEASE_VERSION = '1.1.4'
+$env:RELEASE_TAG = 'v1.1.5'
+$env:RELEASE_VERSION = '1.1.5'
 $cases = @(
  @{name='lightweight'; refs=@("$sha`t$tagRef"); pass=$true},
  @{name='annotated'; refs=@("$other`t$tagRef", "$sha`t$tagRef^{}"); pass=$true},
  @{name='missing'; refs=@(); pass=$false},
- @{name='branch only'; refs=@("$sha`trefs/heads/v1.1.4"); pass=$false},
+ @{name='branch only'; refs=@("$sha`trefs/heads/v1.1.5"); pass=$false},
  @{name='wrong commit'; refs=@("$other`t$tagRef"); pass=$false},
  @{name='wrong peeled'; refs=@("$sha`t$tagRef", "$other`t$tagRef^{}"); pass=$false},
  @{name='remote failure'; refs=@(); code=128; pass=$false},
@@ -57,7 +57,7 @@ try {
   $script:head = if ($case.head) { $case.head } else { $sha }
   $script:refs = $case.refs
   $script:remoteExit = if ($case.code) { $case.code } else { 0 }
-  $env:RELEASE_VERSION = if ($case.version) { $case.version } else { '1.1.4' }
+  $env:RELEASE_VERSION = if ($case.version) { $case.version } else { '1.1.5' }
   $passed = $true
   try { & $verify } catch { $passed = $false; Write-Output $_.Exception.Message }
   if ($passed -ne $case.pass) { throw "Unexpected outcome: $($case.name)" }
