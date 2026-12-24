@@ -1,6 +1,25 @@
-# VeloEdit
+<p align="center"><img src="docs/screenshots/veloedit-icon.png" width="96" alt="VeloEdit icon"></p>
 
-Open and edit large text and binary files on Windows without loading the whole file into memory.
+<h1 align="center">VeloEdit</h1>
+
+<p align="center"><strong>Open and edit large text and binary files without loading the whole file into memory.</strong></p>
+<p align="center">An offline Windows editor for logs, text, hex and large-file inspection.</p>
+
+<div align="center">
+
+[English](README.md) · [Español](docs/i18n/README.es.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [Italiano](docs/i18n/README.it.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Polski](docs/i18n/README.pl.md) · [日本語](docs/i18n/README.ja.md) · [简体中文](docs/i18n/README.zh-Hans.md)
+
+[![Release](https://img.shields.io/github/v/release/SeanShaffer88/VeloEdit?label=release)](https://github.com/SeanShaffer88/VeloEdit/releases/latest) · [![CI](https://github.com/SeanShaffer88/VeloEdit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SeanShaffer88/VeloEdit/actions/workflows/ci.yml) · [![Windows](https://img.shields.io/badge/Windows-11%20x64-blue)](docs/EDITOR-GUIDE.md) · [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[Setup EXE](https://github.com/SeanShaffer88/VeloEdit/releases/download/v1.1.5/VeloEdit-v1.1.5-x64-Setup.exe) · [Setup MSI](https://github.com/SeanShaffer88/VeloEdit/releases/download/v1.1.5/VeloEdit-v1.1.5-x64-Setup.msi) · [Portable ZIP](https://github.com/SeanShaffer88/VeloEdit/releases/download/v1.1.5/VeloEdit-v1.1.5-x64-Portable.zip) · [SHA-256](https://github.com/SeanShaffer88/VeloEdit/releases/download/v1.1.5/SHA256SUMS.txt)
+
+[Release notes](https://github.com/SeanShaffer88/VeloEdit/releases/tag/v1.1.5) · [Editor guide](docs/EDITOR-GUIDE.md) · [Changelog](CHANGELOG.md)
+
+</div>
+
+**Current stable release: 1.1.5.** Its crash-recovery fixes keep separate records for open documents, including inactive tabs. Review the [changelog](CHANGELOG.md#115---2026-12-10). The `main` workflow prepares future Setup EXE and PortableApps.com packages; this does not change the current release assets.
+
+The linked localized quick guides are machine-assisted and await native-language review. The English editor guide remains the detailed reference. Localized documentation does not promise a localized application interface.
 
 ## Features
 
@@ -14,6 +33,8 @@ Open and edit large text and binary files on Windows without loading the whole f
 Open a log file. Press **Ctrl+F** to find a word. Press **F6** to see the same file in hex mode.
 
 ## Screenshots
+
+Historical native screenshots using a synthetic test log; they illustrate the text and hex views, not the exact v1.1.5 interface.
 
 ![VeloEdit in text mode on Windows](docs/screenshots/editor-text-mode.png)
 
